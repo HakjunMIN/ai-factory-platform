@@ -284,11 +284,15 @@ def test_cors_preflight_allows_only_the_portal(live_api, allowed):
         headers={
             "Origin": origin,
             "Access-Control-Request-Method": "POST",
-            "Access-Control-Request-Headers": "authorization,content-type,ocp-apim-subscription-key",
+            "Access-Control-Request-Headers": (
+                "authorization,cache-control,content-type,ocp-apim-subscription-key,x-ms-client-request-id"
+            ),
         },
     )
     if allowed:
         assert response.status_code == 200
         assert response.headers["Access-Control-Allow-Origin"] == origin
+        allowed_headers = response.headers["Access-Control-Allow-Headers"].lower()
+        assert {"cache-control", "x-ms-client-request-id"} <= set(allowed_headers.split(","))
     else:
         assert response.headers.get("Access-Control-Allow-Origin") is None

@@ -167,10 +167,13 @@ def test_cors_allows_only_the_portal_origin():
     assert cors.get("allow-credentials") == "false"
     assert cors.get("terminate-unmatched-request") == "true"
     assert {item.text for item in cors.findall("allowed-methods/method")} == {"GET", "POST"}
+    # The developer portal test console sends Cache-Control and x-ms-client-request-id on every request.
     assert {item.text for item in cors.findall("allowed-headers/header")} == {
         "Authorization",
+        "Cache-Control",
         "Content-Type",
         "Ocp-Apim-Subscription-Key",
+        "X-Ms-Client-Request-Id",
     }
     assert {item.text for item in cors.findall("expose-headers/header")} == {"x-correlation-id", "Retry-After"}
 
