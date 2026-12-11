@@ -51,7 +51,9 @@ k() { kubectl "$@" --context "$AKS_NAME"; }
 az aks get-credentials --resource-group "$RESOURCE_GROUP" --name "$AKS_NAME" --overwrite-existing
 kubelogin convert-kubeconfig -l azurecli --context "$AKS_NAME"
 k -n platform-gateway apply -f - < "$WORKDIR/gateway.yaml"
-# Programmed means the certificate synced from Key Vault and the internal load balancer has its IP.
+# Accepted turns True only when the listener resolves its certificate synced from Key Vault; Istio reports
+# Programmed as soon as the internal load balancer service exists, even with the certificate missing.
+k -n platform-gateway wait gateway/serving --for=condition=Accepted --timeout=10m
 k -n platform-gateway wait gateway/serving --for=condition=Programmed --timeout=10m
 k -n model-serving apply -f - < "$WORKDIR/httproute.yaml"
 

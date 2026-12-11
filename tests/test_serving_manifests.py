@@ -516,15 +516,18 @@ def test_gateway_script_dry_run_renders_without_touching_cluster(gateway_script)
     assert [doc["kind"] for doc in yaml.safe_load_all(result.stdout)] == ["Gateway", "HTTPRoute"]
 
 
-def test_gateway_script_waits_for_programmed_gateway_before_routing(gateway_script):
+def test_gateway_script_waits_for_accepted_and_programmed_gateway_before_routing(gateway_script):
     result, calls, stdin = gateway_script("--certificate-name", "serving-tls")
     assert result.returncode == 0, result.stderr
     kubectl = [call for call in calls if call.startswith("kubectl")]
     assert all("--context aks-example" in call for call in kubectl)
-    wait = next(index for index, call in enumerate(kubectl) if "wait" in call and "gateway/serving" in call)
+    waits = [index for index, call in enumerate(kubectl) if "wait" in call and "gateway/serving" in call]
     applies = [index for index, call in enumerate(kubectl) if "apply -f -" in call]
-    assert len(applies) == 2 and applies[0] < wait < applies[1]
-    assert "condition=Programmed" in kubectl[wait]
+    assert len(applies) == 2 and all(applies[0] < wait < applies[1] for wait in waits)
+    # Istio reports Programmed once the service exists, even when the listener's Key Vault certificate is missing;
+    # only Accepted turns False (ListenersNotValid) in that case.
+    assert {condition for wait in waits for condition in ("Accepted", "Programmed")
+            if f"condition={condition}" in kubectl[wait]} == {"Accepted", "Programmed"}
     assert stdin.index("kind: Gateway") < stdin.index("kind: HTTPRoute")
 
 

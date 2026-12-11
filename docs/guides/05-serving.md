@@ -67,7 +67,7 @@ description: 선택한 export revision을 Ray Serve LLM RayService로 적재하�
 1. 서빙 인증서를 사설 Key Vault에 등록한다.
 2. `gateway.sh`가 입력을 검증하고 Gateway와 HTTPRoute를 렌더링한다.
 3. Gateway를 적용한다. App Routing Istio가 `gateway-tls` 관리 ID로 인증서를 동기화하고 `privateServingIp`에 internal load balancer를 만든다.
-4. Gateway `Programmed` 조건을 최대 10분 기다린 뒤 HTTPRoute를 적용한다.
+4. Gateway `Accepted`와 `Programmed` 조건을 각각 최대 10분 기다린 뒤 HTTPRoute를 적용한다.
 
 모델 개발자 작업(revision마다 반복)
 
@@ -94,6 +94,7 @@ description: 선택한 export revision을 Ray Serve LLM RayService로 적재하�
 
 > [!IMPORTANT]
 > Key Vault는 공용 접근을 막았다. 등록은 VNet에 연결된 관리 호스트에서 Private Endpoint로 수행한다.
+> [검증 프로필](09-validation.md#검증-프로필)은 `operatorIpRanges`에 포함된 운영자 PC에서 네트워크 보안 경계를 거쳐 등록한다.
 
 ```bash
 KEY_VAULT=<배포 outputs의 keyVaultName>
@@ -118,7 +119,8 @@ scripts/gateway.sh outputs/deployment.json --certificate-name "$CERTIFICATE_NAME
 ```
 
 * `--dry-run`은 Gateway와 HTTPRoute를 `---`로 구분해 출력하고 az·kubectl을 호출하지 않는다.
-* 실제 실행 순서: outputs 검증 → 렌더링 → `az aks get-credentials` → `kubelogin convert-kubeconfig -l azurecli` → Gateway 적용 → `Programmed` 대기(10분) → HTTPRoute 적용
+* 실제 실행 순서: outputs 검증 → 렌더링 → `az aks get-credentials` → `kubelogin convert-kubeconfig -l azurecli` → Gateway 적용 → `Accepted`·`Programmed` 대기(각 10분) → HTTPRoute 적용
+  * App Routing Istio는 인증서 Secret이 없어도 Gateway `Programmed=True`를 표시한다. 인증서 동기화 완료는 `Accepted=True`로 판단한다.
 * 인증서 이름이나 `privateServingHostname`을 바꾸면 다시 실행한다. 같은 내용으로 다시 실행하면 변경이 없다.
 
 | 구성 | 값 | 이유 |
@@ -150,7 +152,8 @@ kubectl --context "$AKS_NAME" -n model-serving get httproute qwen-finetuned \
   -o jsonpath='{range .status.parents[0].conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
 ```
 
-* Gateway `PROGRAMMED`가 `True`이고 주소가 `privateServingIp`와 같아야 한다.
+* Gateway `PROGRAMMED`가 `True`이고 주소가 `privateServingIp`와 같아야 한다. `PROGRAMMED`만으로는 인증서 적용을 알 수 없으므로 `Accepted=True`도 확인한다.
+  * 인증서가 Key Vault에 없거나 동기화 전이면 Gateway `Accepted=False`(`ListenersNotValid`), listener `ResolvedRefs=False`(`InvalidCertificateRef`)이고 `kv-gw-cert-serving-https` Pod가 `ContainerCreating`에 머문다.
 * App Routing 운영자가 `kv-gw-cert-serving-https` SecretProviderClass와 TLS Secret을 `platform-gateway`에 만든다.
 * HTTPRoute `Accepted=True`여야 한다. RayService 배포 전에는 serve service가 없어 `ResolvedRefs=False`(`BackendNotFound`)가 정상이다.
 * 인증서 체인 확인은 관리자가 Gateway service로 port-forward해 수행한다. 관리 호스트에서 `privateServingIp`로 직접 호출하면 NSG가 차단한다.
