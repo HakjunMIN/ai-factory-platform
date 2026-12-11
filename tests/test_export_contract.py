@@ -524,3 +524,11 @@ def test_inference_lock_leaves_out_nixl_without_a_matching_torch_build():
     compile_command = (ROOT / "samples/serving/requirements.in").read_text()
     for package in packages:
         assert f"--no-emit-package {package}" in compile_command
+
+
+def test_inference_lock_includes_boto3_for_ray_serve_llm():
+    # Ray 2.55.1 ray.serve.llm imports its S3 filesystem, which imports boto3 and botocore unconditionally, but
+    # ray[llm] does not declare them; without them the Serve app fails with "No module named 'boto3'".
+    pins = lock(ROOT / "samples/serving/requirements.txt")
+    assert {"boto3", "botocore"} <= set(pins)
+    assert "\nboto3==" in (ROOT / "samples/serving/requirements.in").read_text()

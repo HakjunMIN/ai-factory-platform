@@ -18,6 +18,8 @@ azure-core==1.41.0
 azure-identity==1.27.1
 azure-storage-blob==12.31.1
 blake3==1.0.11
+boto3==1.44.18
+botocore==1.44.18
 cachetools==8.0.5
 cbor2==6.3.0
 certifi==2026.11.20
@@ -167,7 +169,7 @@ pydantic-extra-types==2.11.2
 pydantic-settings==2.16.4
 pygments==2.21.0
 pyjwt==2.15.1
-python-dateutil==4.0.0
+python-dateutil==2.9.0.post0
 python-discovery==1.9.9
 python-dotenv==1.2.4
 python-json-logger==4.2.0
@@ -183,6 +185,7 @@ rich==15.0.0
 rich-toolkit==0.20.6
 rignore==0.8.1
 rpds-py==2026.9.1
+s3transfer==0.19.3
 safetensors==0.8.0
 scikit-learn==1.9.1
 scipy==1.18.1
@@ -215,7 +218,6 @@ truststore==0.10.5
 typer==0.29.3
 typing-extensions==4.16.0
 typing-inspection==0.4.5
-tzdata==2026.6
 urllib3==2.8.0
 uvicorn==0.55.0
 uvloop==0.23.0
@@ -226,3 +228,8 @@ websockets==17.4
 wrapt==2.5.2
 xgrammar==0.2.9
 yarl==1.25.1
+
+# The following packages were excluded from the output:
+# nixl
+# nixl-cu12
+# nixl-cu13

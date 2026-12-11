@@ -11,6 +11,8 @@
 # "No module named 'nixl_ep_cu12.nixl_ep_cpp_torch210'". vLLM loads nixl only when it is installed, and the platform
 # uses neither KV transfer between instances nor nixl expert parallelism, so the lock leaves nixl out.
 # PEFT must match samples/training/requirements.txt so adapters merge with the release that trained them.
+# Ray 2.55.1 ray.serve.llm imports its S3 filesystem module, which imports boto3 unconditionally, but ray[llm] does
+# not declare boto3; without it the Serve application fails to deploy with "No module named 'boto3'".
 ray[default,data,serve,llm]==2.55.1
 vllm==0.18.0
 torch==2.10.0
@@ -18,3 +20,4 @@ transformers==4.57.1
 peft==0.17.1
 azure-identity==1.27.1
 azure-storage-blob==12.31.1
+boto3==1.44.18
