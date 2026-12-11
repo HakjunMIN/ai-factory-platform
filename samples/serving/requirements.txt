@@ -98,9 +98,6 @@ multidict==7.2.1
 narwhals==2.30.0
 networkx==3.7
 ninja==1.13.2
-nixl==1.5.2
-nixl-cu12==1.5.2
-nixl-cu13==1.5.2
 numba==0.61.2
 numpy==2.2.6
 nvidia-cublas-cu12==12.8.4.1

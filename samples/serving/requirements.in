@@ -2,9 +2,14 @@
 # repository root:
 #   uv pip compile samples/serving/requirements.in --python-version 3.12 \
 #     --python-platform x86_64-manylinux_2_34 --no-annotate --only-binary :all: \
+#     --no-emit-package nixl --no-emit-package nixl-cu12 --no-emit-package nixl-cu13 \
 #     --custom-compile-command "see samples/serving/requirements.in" -o samples/serving/requirements.txt
 # vLLM 0.18.0 ships only manylinux_2_31 wheels, so this lock cannot target manylinux_2_28 like the training lock;
 # pip refuses the wheels at build time if the base image's glibc is too old.
+# ray[llm] pulls in nixl, but nixl 1.5.2 builds its nixl_ep extension only for torch 2.11 and later. With torch 2.10
+# installed, vLLM imports nixl_ep while starting the engine and fails with
+# "No module named 'nixl_ep_cu12.nixl_ep_cpp_torch210'". vLLM loads nixl only when it is installed, and the platform
+# uses neither KV transfer between instances nor nixl expert parallelism, so the lock leaves nixl out.
 # PEFT must match samples/training/requirements.txt so adapters merge with the release that trained them.
 ray[default,data,serve,llm]==2.55.1
 vllm==0.18.0

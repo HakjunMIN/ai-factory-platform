@@ -514,3 +514,13 @@ def test_inference_image_uses_pinned_base_and_lock():
     assert yaml.safe_load(TEMPLATE.read_text())["spec"]["rayClusterSpec"]["rayVersion"] == versions["ray"]
     allowed = (ROOT / ".dockerignore").read_text().splitlines()
     assert "!samples/evaluation/" in allowed and "!samples/serving/" in allowed
+
+
+def test_inference_lock_leaves_out_nixl_without_a_matching_torch_build():
+    # ray[llm] pulls in nixl, whose nixl_ep extension has no build for the pinned torch; once installed, vLLM imports
+    # it while starting the engine and the export and serving jobs fail.
+    packages = ("nixl", "nixl-cu12", "nixl-cu13")
+    assert not set(packages) & set(lock(ROOT / "samples/serving/requirements.txt"))
+    compile_command = (ROOT / "samples/serving/requirements.in").read_text()
+    for package in packages:
+        assert f"--no-emit-package {package}" in compile_command
