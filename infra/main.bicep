@@ -50,6 +50,28 @@ param logDailyQuotaGb int = -1
 @description('Creates the training and serving GPU node pools. Incurs GPU cost when enabled.')
 param enableGpu bool = false
 
+@description('Regular or Spot GPU nodes. Spot is cheaper but evictable and uses the low-priority vCPU quota. Immutable per pool.')
+@allowed([
+  'Regular'
+  'Spot'
+])
+param gpuPriority string = 'Regular'
+
+@description('Operator public IPv4 CIDRs for a run without a VNet-connected host. Empty keeps the AKS API server, ACR, Storage and Key Vault private. Otherwise they become public but limited to these ranges; Foundry and model serving stay private.')
+param operatorIpRanges array = []
+
+@description('AKS control plane tier. Free has no uptime SLA; use it only for short validation runs.')
+@allowed([
+  'Free'
+  'Standard'
+])
+param aksTier string = 'Standard'
+
+@description('Minimum system nodes. One node saves cost in a validation run but has no redundancy.')
+@minValue(1)
+@maxValue(3)
+param systemMinCount int = 2
+
 @description('Entra group that receives AKS cluster-admin. Run the bootstrap as a member of this group.')
 param aksAdminGroupObjectId string
 
@@ -87,6 +109,10 @@ param trainMaxCount int = 4
 
 @description('Serving GPU SKU. The serving ResourceQuota assumes one GPU per node.')
 param serveVmSize string = 'Standard_NC24ads_A100_v4'
+
+@description('Minimum serving nodes. 0 lets the pool scale in when no model is served, with a cold start on the next deployment.')
+@minValue(0)
+param serveMinCount int = 1
 
 @description('Maximum serving nodes. Keep equal to the model-serving nvidia.com/gpu ResourceQuota.')
 @minValue(1)
@@ -195,6 +221,7 @@ module storage 'modules/storage.bicep' = {
     blobPrivateDnsZoneId: network.outputs.privateDnsZoneIds.blob
     trainingPrincipalId: identity.outputs.training.principalId
     servingPrincipalId: identity.outputs.serving.principalId
+    allowedIpRanges: operatorIpRanges
     tags: tags
   }
 }
@@ -207,6 +234,7 @@ module acr 'modules/acr.bicep' = {
     privateEndpointSubnetId: network.outputs.privateEndpointSubnetId
     acrPrivateDnsZoneId: network.outputs.privateDnsZoneIds.acr
     kubeletPrincipalId: identity.outputs.kubelet.principalId
+    allowedIpRanges: operatorIpRanges
     tags: tags
   }
 }
@@ -220,6 +248,7 @@ module keyVault 'modules/keyvault.bicep' = {
     privateEndpointSubnetId: network.outputs.privateEndpointSubnetId
     vaultPrivateDnsZoneId: network.outputs.privateDnsZoneIds.vault
     tlsPrincipalId: identity.outputs.tls.principalId
+    allowedIpRanges: operatorIpRanges
     tags: tags
   }
 }
@@ -288,10 +317,15 @@ module aks 'modules/aks.bicep' = {
     systemVmSize: systemVmSize
     cpuVmSize: cpuVmSize
     cpuMaxCount: cpuMaxCount
+    tier: aksTier
+    systemMinCount: systemMinCount
+    authorizedIpRanges: operatorIpRanges
     enableGpu: enableGpu
+    gpuPriority: gpuPriority
     trainVmSize: trainVmSize
     trainMaxCount: trainMaxCount
     serveVmSize: serveVmSize
+    serveMinCount: serveMinCount
     serveMaxCount: serveMaxCount
     logAnalyticsWorkspaceId: monitoring.outputs.workspaceId
     prometheusRuleId: monitoring.outputs.prometheusRuleId
@@ -346,3 +380,7 @@ output foundryDeploymentName string? = foundry.outputs.?deploymentName
 output privateServingHostname string = privateServingHostname
 output privateServingIp string = privateServingIp
 output gpuEnabled bool = enableGpu
+output gpuPriority string = gpuPriority
+output trainMaxCount int = trainMaxCount
+output serveMaxCount int = serveMaxCount
+output operatorIpRanges array = operatorIpRanges

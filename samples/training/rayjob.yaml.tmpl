@@ -16,7 +16,7 @@ spec:
   shutdownAfterJobFinishes: true
   ttlSecondsAfterFinished: 300
   backoffLimit: 0
-  entrypoint: python3 -m samples.training.train
+  entrypoint: python3 -m samples.training.train --workers ${TRAIN_WORKERS}
   submitterPodTemplate:
     spec:
       restartPolicy: Never
@@ -111,9 +111,9 @@ spec:
                 medium: Memory
     workerGroupSpecs:
       - groupName: gpu-workers
-        replicas: 4
-        minReplicas: 4
-        maxReplicas: 4
+        replicas: ${TRAIN_WORKERS}
+        minReplicas: ${TRAIN_WORKERS}
+        maxReplicas: ${TRAIN_WORKERS}
         rayStartParams:
           num-gpus: "1"
         template:
@@ -125,6 +125,10 @@ spec:
               - key: workload
                 operator: Equal
                 value: training
+                effect: NoSchedule
+              - key: kubernetes.azure.com/scalesetpriority
+                operator: Equal
+                value: spot
                 effect: NoSchedule
             securityContext:
               runAsNonRoot: true

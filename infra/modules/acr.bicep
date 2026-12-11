@@ -6,6 +6,9 @@ param acrPrivateDnsZoneId string
 @description('Principal ID of the AKS kubelet identity that pulls workload images.')
 param kubeletPrincipalId string
 
+@description('Empty keeps public network access disabled. Otherwise only these CIDRs reach the public endpoint.')
+param allowedIpRanges array
+
 param tags object
 
 var acrPullRoleId = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
@@ -22,10 +25,20 @@ resource registry 'Microsoft.ContainerRegistry/registries@2025-04-01' = {
     anonymousPullEnabled: false
     dataEndpointEnabled: false
     networkRuleBypassOptions: 'None'
-    publicNetworkAccess: 'Disabled'
+    publicNetworkAccess: empty(allowedIpRanges) ? 'Disabled' : 'Enabled'
+    networkRuleSet: {
+      defaultAction: 'Deny'
+      ipRules: [
+        for range in allowedIpRanges: {
+          action: 'Allow'
+          value: range
+        }
+      ]
+    }
     policies: {
+      // ACR can disable artifact export only while public network access is disabled.
       exportPolicy: {
-        status: 'disabled'
+        status: empty(allowedIpRanges) ? 'disabled' : 'enabled'
       }
       retentionPolicy: {
         status: 'enabled'

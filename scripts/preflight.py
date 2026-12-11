@@ -5,9 +5,11 @@
       after deployment, from the management host
 
 Before deployment it reads tool versions, the resolved Bicep parameters, provider registration, the deployer's role
-assignments, the Entra groups, APIM Standard v2 and VM size availability, regional vCPU quota, Foundry model and
-quota, existing Private DNS zones and the serving TLS certificate. With --context it also checks that this host
-resolves the private endpoints to private addresses and reaches them on TCP 443.
+assignments, the Entra groups, APIM Standard v2 and VM size availability, regional vCPU quota (Spot GPU pools against
+the regional Spot quota), the operator IP ranges, Foundry model and quota, existing Private DNS zones and the serving
+TLS certificate. With --context it also checks that this host resolves the private endpoints to private addresses
+and reaches them on TCP 443. When operatorIpRanges is set, the AKS API, Storage, ACR and Key Vault are reached over
+their IP-restricted public endpoints instead.
 
 Every row is PASS, FAIL, UNVERIFIED (the information could not be read, never counted as passed) or N/A.
 Exit codes: 0 nothing failed or unverified, 1 a check failed, 2 usage error, 3 a check is unverified.
@@ -55,6 +57,8 @@ APIM_REGIONS = "https://learn.microsoft.com/azure/api-management/api-management-
 # aks.bicep: the system pool scales to 3 nodes; system and CPU pools surge 33% during upgrades, GPU pools 0.
 SYSTEM_MAX_COUNT = 3
 SURGE_PERCENT = 33
+# Spot VMs use the regional Spot vCPU quota instead of the VM family and total regional quotas.
+SPOT_QUOTA = "lowPriorityCores"
 EXPIRY_MARGIN = dt.timedelta(days=30)
 LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", re.IGNORECASE)
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
@@ -254,18 +258,20 @@ def check_apim(report: Report, azure: Azure, subscription: str, location: str) -
         report.add("apim.sku", "PASS", f"{APIM_SKU} offered in {location}")
 
 
-def node_pools(params: dict) -> list[tuple[str, str, int, int, list[str]]]:
+def node_pools(params: dict) -> list[tuple[str, str, int, int, list[str], bool]]:
+    """(pool, VM size, maximum nodes, upgrade surge nodes, zones, Spot) for every pool the template creates."""
     def surge(count: int) -> int:
         return math.ceil(count * SURGE_PERCENT / 100)
 
     zones = [str(zone) for zone in params.get("availabilityZones", [])]
     gpu_zones = [str(zone) for zone in params.get("gpuAvailabilityZones", [])]
     cpu_max = int(params["cpuMaxCount"])
-    pools = [("systempool", params["systemVmSize"], SYSTEM_MAX_COUNT, surge(SYSTEM_MAX_COUNT), zones),
-             ("cpupool", params["cpuVmSize"], cpu_max, surge(cpu_max), zones)]
+    spot = params.get("gpuPriority") == "Spot"
+    pools = [("systempool", params["systemVmSize"], SYSTEM_MAX_COUNT, surge(SYSTEM_MAX_COUNT), zones, False),
+             ("cpupool", params["cpuVmSize"], cpu_max, surge(cpu_max), zones, False)]
     if params.get("enableGpu"):
-        pools += [("trainpool", params["trainVmSize"], int(params["trainMaxCount"]), 0, gpu_zones),
-                  ("servepool", params["serveVmSize"], int(params["serveMaxCount"]), 0, gpu_zones)]
+        pools += [("trainpool", params["trainVmSize"], int(params["trainMaxCount"]), 0, gpu_zones, spot),
+                  ("servepool", params["serveVmSize"], int(params["serveMaxCount"]), 0, gpu_zones, spot)]
     return pools
 
 
@@ -279,7 +285,8 @@ def check_vm_sizes(report: Report, azure: Azure, params: dict, location: str) ->
         return
     by_name = {sku["name"].lower(): sku for sku in skus}
     needed: dict[str, int] = {}
-    for pool, size, count, extra, zones in pools:
+    spot_vcpus = 0
+    for pool, size, count, extra, zones, spot in pools:
         sku = by_name.get(size.lower())
         if sku is None:
             report.add(f"sku.{pool}", "FAIL", f"{size} is not offered in {location}")
@@ -300,15 +307,20 @@ def check_vm_sizes(report: Report, azure: Azure, params: dict, location: str) ->
         if vcpus is None:
             report.add(f"quota.{pool}", "UNVERIFIED", f"{size}: vCPU count not listed")
             continue
+        if spot:
+            spot_vcpus += vcpus * (count + extra)
+            continue
         family = sku.get("family") or size
         needed[family] = needed.get(family, 0) + vcpus * (count + extra)
-    check_quota(report, azure, location, needed)
+    check_quota(report, azure, location, needed, spot_vcpus)
 
 
-def check_quota(report: Report, azure: Azure, location: str, needed: dict[str, int]) -> None:
-    if not needed:
+def check_quota(report: Report, azure: Azure, location: str, needed: dict[str, int], spot_vcpus: int = 0) -> None:
+    if not needed and not spot_vcpus:
         return
-    needed = {**needed, "cores": sum(needed.values())}
+    needed = {**needed, "cores": sum(needed.values())} if needed else {}
+    if spot_vcpus:
+        needed[SPOT_QUOTA] = spot_vcpus
     ok, usage = azure.json("vm", "list-usage", "--location", location)
     if not ok:
         for family in needed:
@@ -323,6 +335,8 @@ def check_quota(report: Report, azure: Azure, location: str, needed: dict[str, i
         limit, used = int(entry["limit"]), int(entry["currentValue"])
         detail = (f"needs {vcpus} vCPU (maximum nodes plus upgrade surge), "
                   f"{limit - used} available (limit {limit}, used {used})")
+        if family == SPOT_QUOTA:
+            detail += "; quota does not guarantee Spot capacity and Spot nodes can be evicted at any time"
         if vcpus <= limit - used:
             report.add(f"quota.{family}", "PASS", detail)
         else:
@@ -484,14 +498,45 @@ def check_certificate(report: Report, path: Path | None, params: dict, now: dt.d
     verify_chain(report, leaf, others, roots, hostname, now, "a public root (certifi)")
 
 
-def check_endpoint(report: Report, check: str, host: str, resolve, connect) -> None:
+def check_operator_ranges(report: Report, params: dict) -> None:
+    """operatorIpRanges opens the AKS API, Storage, ACR and Key Vault to these public IPv4 networks only."""
+    ranges = params.get("operatorIpRanges") or []
+    if not ranges:
+        report.add("network.operator", "N/A",
+                   "operatorIpRanges is empty: the AKS API, Storage, ACR and Key Vault are reachable only privately")
+        return
+    problems = []
+    for text in ranges:
+        try:
+            network = ipaddress.ip_network(str(text), strict=True)
+        except ValueError:
+            problems.append(f"{text}: not a network address in CIDR notation")
+            continue
+        if "/" not in str(text):
+            problems.append(f"{text}: write the prefix length, e.g. {text}/32")
+        elif network.version != 4:
+            problems.append(f"{text}: Storage and Key Vault IP rules accept IPv4 only")
+        elif network.prefixlen == 0:
+            problems.append(f"{text}: opens the endpoints to the whole internet")
+        elif not (network.network_address.is_global and network.broadcast_address.is_global):
+            problems.append(f"{text}: not a public range")
+        elif network.prefixlen == 31:
+            problems.append(f"{text}: Storage IP rules do not accept /31")
+    if problems:
+        report.add("network.operator", "FAIL", "; ".join(problems))
+    else:
+        report.add("network.operator", "PASS",
+                   f"AKS API, Storage, ACR and Key Vault public endpoints allow only {', '.join(map(str, ranges))}")
+
+
+def check_endpoint(report: Report, check: str, host: str, resolve, connect, private: bool = True) -> None:
     try:
         addresses = resolve(host)
     except OSError as error:
         report.add(check, "FAIL", f"{host} does not resolve: {error}")
         return
     public = [address for address in addresses if not ipaddress.ip_address(address).is_private]
-    if public:
+    if public and private:
         report.add(check, "FAIL",
                    f"{host} resolves to public {', '.join(public)}; link the private DNS zone to this host's network")
         return
@@ -500,7 +545,8 @@ def check_endpoint(report: Report, check: str, host: str, resolve, connect) -> N
     except OSError as error:
         report.add(check, "FAIL", f"{host} -> {addresses[0]}: TCP 443 failed: {error}")
         return
-    report.add(check, "PASS", f"{host} -> {addresses[0]}, TCP 443 open")
+    scope = "" if private else " (public endpoint; access is limited to operatorIpRanges and Entra ID)"
+    report.add(check, "PASS", f"{host} -> {addresses[0]}, TCP 443 open{scope}")
 
 
 def check_management_host(report: Report, context: DeploymentContext | None, azure: Azure | None,
@@ -511,26 +557,34 @@ def check_management_host(report: Report, context: DeploymentContext | None, azu
             report.add(check, "N/A", "before deployment; rerun with --context <outputs.json> from the management host")
         return
     hostname, expected = context.privateServingHostname, context.privateServingIp
-    try:
-        addresses = resolve(hostname)
-    except OSError as error:
-        report.add("dns.serving", "FAIL", f"{hostname} does not resolve: {error}")
+    # With operator ranges this host works over the restricted public endpoints and is outside the VNet.
+    private = not context.operatorIpRanges
+    if not private:
+        report.add("dns.serving", "N/A", f"{hostname} resolves only inside the VNet; the operator profile does not "
+                   "use it, the live gateway tests reach it through APIM")
     else:
-        status = "PASS" if set(addresses) == {expected} else "FAIL"
-        report.add("dns.serving", status, f"{hostname} -> {', '.join(addresses)} (expected {expected}; "
-                   "the gateway accepts only the APIM subnet, so no connection is attempted)")
+        try:
+            addresses = resolve(hostname)
+        except OSError as error:
+            report.add("dns.serving", "FAIL", f"{hostname} does not resolve: {error}")
+        else:
+            status = "PASS" if set(addresses) == {expected} else "FAIL"
+            report.add("dns.serving", status, f"{hostname} -> {', '.join(addresses)} (expected {expected}; "
+                       "the gateway accepts only the APIM subnet, so no connection is attempted)")
+    fqdn_property = "privateFqdn" if private else "fqdn"
     if azure is None:
-        report.add("host.aks", "UNVERIFIED", "the AKS private FQDN needs a signed-in Azure CLI")
+        report.add("host.aks", "UNVERIFIED", f"the AKS {fqdn_property} needs a signed-in Azure CLI")
     else:
         ok, fqdn = azure.text("aks", "show", "--resource-group", context.resourceGroup, "--name", context.aksName,
-                              "--query", "privateFqdn", "-o", "tsv")
+                              "--query", fqdn_property, "-o", "tsv")
         if ok and fqdn:
-            check_endpoint(report, "host.aks", fqdn, resolve, connect)
+            check_endpoint(report, "host.aks", fqdn, resolve, connect, private)
         else:
-            report.add("host.aks", "UNVERIFIED", fqdn or "no private FQDN returned")
-    check_endpoint(report, "host.storage", f"{context.storageAccountName}.blob.core.windows.net", resolve, connect)
-    check_endpoint(report, "host.acr", context.acrLoginServer, resolve, connect)
-    check_endpoint(report, "host.keyvault", f"{context.keyVaultName}.vault.azure.net", resolve, connect)
+            report.add("host.aks", "UNVERIFIED", fqdn or f"no {fqdn_property} returned")
+    for check, host in (("host.storage", f"{context.storageAccountName}.blob.core.windows.net"),
+                        ("host.acr", context.acrLoginServer),
+                        ("host.keyvault", f"{context.keyVaultName}.vault.azure.net")):
+        check_endpoint(report, check, host, resolve, connect, private)
 
 
 def main(argv=None, *, runner: Runner = run, which=shutil.which, resolve=resolve_host, connect=connect_tcp,
@@ -582,6 +636,7 @@ def main(argv=None, *, runner: Runner = run, which=shutil.which, resolve=resolve
             check_vm_sizes(report, azure, params, location)
             check_foundry(report, azure, params, location)
         check_hostname(report, params.get("privateServingHostname", ""))
+        check_operator_ranges(report, params)
         if signed_in:
             check_zones(report, azure, params.get("privateServingHostname", ""), group)
         check_certificate(report, args.certificate, params, now, public_roots)

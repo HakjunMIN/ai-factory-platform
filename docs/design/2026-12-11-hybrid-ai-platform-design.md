@@ -8,11 +8,11 @@ ms.topic: concept
 ## 설계 상태
 
 2026-12-11 사용자가 승인한 설계안이다. 승인은 구현 계획 작성의 기준이며 Azure 배포나 비용 발생을 허용하지 않는다.
-구현은 계획에 따라 진행 중이며 Azure 리소스는 아직 배포하지 않았다. 진행 상태는 [README](../../../README.md)에서 관리한다.
+구현은 계획에 따라 진행 중이며 Azure 리소스는 아직 배포하지 않았다. 진행 상태는 [README](../../README.md)에서 관리한다.
 
-* [아키텍처 HTML](../../architecture/hybrid-ai-platform.html)
-* [아키텍처 PNG](../../architecture/hybrid-ai-platform.png)
-* [다크 테마 PNG](../../architecture/hybrid-ai-platform-dark.png)
+* [아키텍처 HTML](../architecture/hybrid-ai-platform.html)
+* [아키텍처 PNG](../architecture/hybrid-ai-platform.png)
+* [다크 테마 PNG](../architecture/hybrid-ai-platform-dark.png)
 
 ## 구축 목적과 범위
 
@@ -255,6 +255,12 @@ APIM private endpoint는 gateway만 대상으로 하며 포털까지 비공개�
 이번 Bicep의 기본 배포에 관리 VM, Bastion, VPN, ExpressRoute를 추가하지 않는다.
 외부 노트북에서는 ARM/Bicep 작업과 APIM 호출이 가능하지만 private AKS·Storage 데이터 작업은 직접 수행할 수 없다.
 
+예산을 제한한 단기 Azure 검증은 별도 검증 프로필(`infra/parameters/validation-spot.bicepparam`)로 수행한다.
+이 프로필은 관리 호스트 대신 운영자 PC를 쓰기 위해 AKS API, Storage, ACR, Key Vault의 공용 엔드포인트를 운영자 공용 IPv4(`operatorIpRanges`)에만 열고
+나머지 요청은 거부한다. Private Endpoint와 Entra 인증은 유지하고 Foundry와 서빙 Gateway는 사설 전용으로 둔다.
+GPU 풀은 Spot VM(정규 가격 대체 없음)과 작은 최대 노드 수를 쓴다. 기본값(`operatorIpRanges = []`, `gpuPriority = 'Regular'`)은 위의 사설 구성이며
+운영 배포에는 검증 프로필을 쓰지 않는다.
+
 컨테이너와 모델 다운로드를 위한 egress는 필요한 저장소로 허용한다.
 Private Endpoint를 만들었다고 인터넷 egress까지 차단된 것은 아니며, 완전 폐쇄망 모델 미러링은 별도 범위다.
 민감정보나 모델 입력을 이미지·소스·로그에 포함하지 않는다.
@@ -310,7 +316,8 @@ tests/                      # API 계약, manifest, 인증/라우팅 관련 검�
 docs/
   architecture/
   guides/
-  superpowers/specs/
+  design/
+  plans/
 ```
 
 ### Bicep와 클러스터 구성의 경계
@@ -332,6 +339,8 @@ LLM용 RayService와 OpenAI 호환 호출 경로를 추가하고 실제 학습 �
 
 공식 학습 예제는 A100 GPU 4개를 요구한다.
 서빙 GPU는 별도 용량이므로 학습용 GPU 4개만으로 두 경로의 동시 운영을 검증했다고 설명하지 않는다.
+학습 worker 수와 GPU quota는 배포한 학습 풀 최대 노드 수(`trainMaxCount`)를 따른다. 검증 프로필은 worker 2개로 분산 학습 경로를 확인하며,
+이 결과를 공식 예제의 4 GPU 학습 결과와 같다고 설명하지 않는다.
 VM 단위 실제 GPU 수와 비용은 선택한 SKU에 따라 달라진다.
 
 GPU 생성과 Foundry 모델 배포는 명시적 파라미터로 켜도록 하고, 자동 배포하지 않는다.

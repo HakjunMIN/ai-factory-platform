@@ -1,5 +1,6 @@
 # Ray heads and submitters (no GPU) fit training-cpu first; GPU workers fall through to training-gpu.
-# training-gpu quota = trainMaxCount nodes x 1 GPU (Standard_NC24ads_A100_v4). Update with infra/main.bicep.
+# training-gpu quota = trainMaxCount nodes x one Standard_NC24ads_A100_v4 (1 GPU, 20 CPU, 180Gi for the worker).
+# scripts/bootstrap.sh renders the placeholders from the deployment outputs (scripts/bootstrap_values.py).
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: ClusterQueue
 metadata:
@@ -28,8 +29,8 @@ spec:
         - name: training-gpu
           resources:
             - name: cpu
-              nominalQuota: 80
+              nominalQuota: ${trainingGpuCpuQuota}
             - name: memory
-              nominalQuota: 720Gi
+              nominalQuota: ${trainingGpuMemoryQuota}
             - name: nvidia.com/gpu
-              nominalQuota: 4
+              nominalQuota: ${trainingGpuQuota}

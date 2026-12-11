@@ -116,6 +116,30 @@ def test_bicep_param_file_builds_with_placeholders_for_unset_variables(monkeypat
     assert captured.get("AKS_ADMIN_GROUP_OBJECT_ID")
 
 
+def test_every_parameter_file_is_built(monkeypatch):
+    monkeypatch.delenv("OPERATOR_IP_RANGES", raising=False)
+    builds = {}
+
+    def runner(command, **kwargs):
+        if "build-params" in command:
+            builds[command[command.index("--file") + 1]] = kwargs.get("env") or {}
+        return Fake()(command)
+
+    code, rows, _, _ = run(runner=runner)
+    assert code == 0
+    assert set(builds) == {"infra/parameters/example.bicepparam", "infra/parameters/validation-spot.bicepparam"}
+    assert builds["infra/parameters/validation-spot.bicepparam"].get("OPERATOR_IP_RANGES")
+    assert "infra/parameters/validation-spot.bicepparam" in rows["bicep"][0][1]
+
+
+def test_failing_parameter_file_is_named():
+    runner = Fake((["build-params", "validation-spot.bicepparam"], 1, ""))
+    code, rows, _, _ = run(runner=runner)
+    assert code == 1
+    assert rows["bicep"][0][0] == "FAIL"
+    assert "validation-spot.bicepparam" in rows["bicep"][0][1]
+
+
 def test_new_checkov_finding_fails_with_its_id():
     runner = Fake((["checkov"], 1, checkov_report(*ACCEPTED, "CKV_AZURE_999")))
     code, rows, _, _ = run(runner=runner)

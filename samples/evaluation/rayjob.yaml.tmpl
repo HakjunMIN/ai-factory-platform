@@ -121,6 +121,10 @@ spec:
                 operator: Equal
                 value: training
                 effect: NoSchedule
+              - key: kubernetes.azure.com/scalesetpriority
+                operator: Equal
+                value: spot
+                effect: NoSchedule
             securityContext:
               runAsNonRoot: true
               runAsUser: 65532

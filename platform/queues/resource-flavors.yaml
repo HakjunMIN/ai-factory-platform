@@ -1,5 +1,6 @@
 # Kueue injects these node labels and tolerations into admitted RayJob pod templates.
 # No flavor targets the serving pool, so training can never be admitted onto serving GPUs.
+# The Spot toleration only matters when the training pool is Spot (gpuPriority); regular nodes have no such taint.
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: ResourceFlavor
 metadata:
@@ -19,4 +20,8 @@ spec:
     - key: workload
       operator: Equal
       value: training
+      effect: NoSchedule
+    - key: kubernetes.azure.com/scalesetpriority
+      operator: Equal
+      value: spot
       effect: NoSchedule

@@ -7,8 +7,7 @@ ms.topic: how-to
 
 ## 구현 목표
 
-> For agentic workers: REQUIRED SUB-SKILL: Use `executing-plans` for native execution, or `subagent-driven-development` if selected.
-> Read the approved spec before starting. Complete each task's checks before claiming that task is done.
+승인된 설계를 기준으로 단계별로 구현한다. 각 단계의 검증을 완료한 뒤 다음 단계로 진행한다.
 
 **Goal:** APIM과 기존 개발자 포털에서 Foundry 및 AKS 모델을 사용하고, AKS에서 학습한 모델을 같은 API로 서빙하는 재현 가능한 저장소를 구성한다.
 
@@ -18,9 +17,9 @@ APIM은 공개 인증·모델 라우팅을 담당하며 Foundry 및 AKS 백엔�
 **Tech Stack:** Bicep, Azure CLI, AKS Standard, APIM Standard v2, Entra ID, Foundry, Blob Storage, ACR, Key Vault,
 관리형 Gateway API, Helm, KubeRay, Kueue, Ray Train/Serve, vLLM, LLaMA-Factory, Python, pytest, PyYAML.
 
-**Spec:** [승인된 설계서](../specs/2026-12-11-hybrid-ai-platform-design.md)
+**Spec:** [승인된 설계서](../design/2026-12-11-hybrid-ai-platform-design.md)
 
-2026-12-11 사용자가 이 계획과 Native 실행 방식, Entra 토큰 + subscription key 인증을 승인했다.
+2026-12-11 사용자가 이 계획과 단계별 직접 구현 방식, Entra 토큰 + subscription key 인증을 승인했다.
 코드 구현 승인이며 Azure 배포·비용 발생 승인은 아니다.
 
 ## Global Constraints

@@ -8,8 +8,8 @@ description: APIM과 Foundry, AKS KubeRay 및 Kueue를 연결하는 AI 학습·�
 모델 개발자는 AKS에서 모델을 학습하고, 에이전트 개발자는 공통 APIM API로 Foundry와 AKS 모델을 호출한다.
 단일 AKS의 학습·서빙 GPU 풀을 분리한다. 온프렘 GPU와 별도 웹 포털 개발은 범위 밖이다.
 
-* [승인된 설계](docs/superpowers/specs/2026-12-11-hybrid-ai-platform-design.md)
-* [구현 계획](docs/superpowers/plans/2026-12-11-hybrid-ai-platform.md)
+* [승인된 설계](docs/design/2026-12-11-hybrid-ai-platform-design.md)
+* [구현 계획](docs/plans/2026-12-11-hybrid-ai-platform.md)
 * [아키텍처](docs/architecture/hybrid-ai-platform.html)
 
 ## 구현 상태
@@ -19,7 +19,7 @@ description: APIM과 Foundry, AKS KubeRay 및 Kueue를 연결하는 AI 학습·�
 
 | 영역 | 상태 | 문서 |
 |------|------|------|
-| 설정 계약, 렌더러, 모델 카탈로그 | 정적 검증 완료 | [구현 계획](docs/superpowers/plans/2026-12-11-hybrid-ai-platform.md) |
+| 설정 계약, 렌더러, 모델 카탈로그 | 정적 검증 완료 | [구현 계획](docs/plans/2026-12-11-hybrid-ai-platform.md) |
 | 사설 Azure 기반 인프라(Bicep) | 정적 검증 완료, 미배포 | [01. 사전 준비](docs/guides/01-prerequisites.md) |
 | AKS, KubeRay, Kueue 부트스트랩 | 정적·로컬(kind) 검증 완료, 미배포 | [02. 플랫폼 부트스트랩](docs/guides/02-platform-bootstrap.md) |
 | 데이터 준비, 분산 LoRA 학습 | 정적·로컬(Azurite) 검증 완료, 이미지 미빌드, GPU 미실행 | [03. 분산 LoRA 학습](docs/guides/03-training.md) |
@@ -50,6 +50,7 @@ description: APIM과 Foundry, AKS KubeRay 및 Kueue를 연결하는 AI 학습·�
 
 * 수동 전제조건: Entra 그룹과 앱 등록, 서빙 TLS 인증서, VNet에 연결된 관리 호스트, GPU quota, 포털 콘텐츠 게시
 * 클러스터 명령은 사설 AKS API 서버에 접근할 수 있는 관리 호스트에서 실행한다.
+* 관리 호스트 없이 예산을 제한해 확인하는 검증 프로필(Spot GPU, 운영자 IP 허용)은 [09의 검증 프로필](docs/guides/09-validation.md#검증-프로필)에 있다.
 
 ## 저장소 구성
 

@@ -56,6 +56,10 @@ class DeploymentContext:
     privateServingIp: str
     gpuEnabled: bool
     foundryDeploymentName: str | None
+    gpuPriority: Literal["Regular", "Spot"]
+    trainMaxCount: int
+    serveMaxCount: int
+    operatorIpRanges: tuple[str, ...]
 
 
 def _string(data: dict, key: str) -> str:
@@ -70,6 +74,29 @@ def _boolean(data: dict, key: str) -> bool:
     if not isinstance(value, bool):
         raise ConfigurationError(f"{key} must be a boolean")
     return value
+
+
+def _positive(data: dict, key: str) -> int:
+    value = data.get(key)
+    if type(value) is not int or value < 1:
+        raise ConfigurationError(f"{key} must be a positive integer")
+    return value
+
+
+def _priority(data: dict) -> Literal["Regular", "Spot"]:
+    value = data.get("gpuPriority")
+    if value == "Regular":
+        return "Regular"
+    if value == "Spot":
+        return "Spot"
+    raise ConfigurationError("gpuPriority must be Regular or Spot")
+
+
+def _ranges(data: dict) -> tuple[str, ...]:
+    value = data.get("operatorIpRanges")
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        raise ConfigurationError("operatorIpRanges must be an array of non-empty strings")
+    return tuple(value)
 
 
 def load_context(path: Path) -> DeploymentContext:
@@ -104,6 +131,10 @@ def load_context(path: Path) -> DeploymentContext:
         privateServingIp=_string(values, "privateServingIp"),
         gpuEnabled=_boolean(values, "gpuEnabled"),
         foundryDeploymentName=deployment,
+        gpuPriority=_priority(values),
+        trainMaxCount=_positive(values, "trainMaxCount"),
+        serveMaxCount=_positive(values, "serveMaxCount"),
+        operatorIpRanges=_ranges(values),
     )
 
 

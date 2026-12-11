@@ -19,14 +19,72 @@ description: Azure를 변경하지 않는 정적 검증, 배포 전후 사전 �
 |------|------|------|------|------|
 | 정적 검증 | `scripts/validate.sh` | 없음 | 개발 PC, CI | PASS, FAIL, NOT RUN, SKIPPED |
 | 배포 전 점검 | `scripts/preflight.sh --resource-group <rg>` | 읽기 전용 | `az login` 가능한 PC | PASS, FAIL, UNVERIFIED, N/A |
-| 배포 후 점검 | `scripts/preflight.sh --context <outputs.json>` | 읽기 전용 | VNet 연결 관리 호스트 | PASS, FAIL, UNVERIFIED, N/A |
-| 게이트웨이 live | `tests/live/test_gateway.py` | 임시 API·backend·구독 생성 후 삭제 | 관리 호스트 | pytest 결과 |
-| 격리 live | `tests/live/test_isolation.py` | GPU 미사용 RayJob 1개 생성 후 삭제 | 관리 호스트, 공용망 검사만 VNet 외부 | pytest 결과 |
-| 학습-서빙 live | `tests/live/test_training_to_serving.py` | GPU 학습·export·서빙 변경, APIM 정책 변경 | 관리 호스트 | pytest 결과 |
+| 배포 후 점검 | `scripts/preflight.sh --context <outputs.json>` | 읽기 전용 | VNet 연결 관리 호스트(검증 프로필: 운영자 PC) | PASS, FAIL, UNVERIFIED, N/A |
+| 게이트웨이 live | `tests/live/test_gateway.py` | 임시 API·backend·구독 생성 후 삭제 | 관리 호스트(검증 프로필: 운영자 PC) | pytest 결과 |
+| 격리 live | `tests/live/test_isolation.py` | GPU 미사용 RayJob 1개 생성 후 삭제 | 관리 호스트, 공용망 검사만 VNet 외부(검증 프로필: 모두 운영자 PC) | pytest 결과 |
+| 학습-서빙 live | `tests/live/test_training_to_serving.py` | GPU 학습·export·서빙 변경, APIM 정책 변경 | 관리 호스트(검증 프로필: 운영자 PC) | pytest 결과 |
 | 지연 측정 | `python -m samples.client.measure` | 모델 호출만 | 에이전트 개발 환경 | 측정 보고서 |
 
 * skip, NOT RUN, UNVERIFIED는 통과가 아니다. 실행하지 않은 검사는 결과 보고서에 별도 상태로 기록한다.
 * GPU 없이 실행한 검사는 학습-서빙 검증을 대체하지 않는다.
+
+## 검증 프로필
+
+[validation-spot.bicepparam](../../infra/parameters/validation-spot.bicepparam)은 예산을 제한한 단기 Azure 검증용 매개변수 파일이다.
+VNet에 연결된 관리 호스트 없이 운영자 PC에서 배포와 live 검증을 수행한다. 운영 배포에는 사용하지 않는다.
+
+| 항목 | 기본 배포([example.bicepparam](../../infra/parameters/example.bicepparam)) | 검증 프로필 |
+|------|------|------|
+| GPU 풀 | 정규 가격, 학습 0~4노드, 서빙 1~2노드 | Spot, 학습 0~2노드, 서빙 0~2노드 |
+| 시스템·CPU 풀 | 시스템 2~3노드, CPU 1~3노드 | 시스템 1~3노드, CPU 1~2노드 |
+| AKS 티어 | Standard | Free(가동 시간 SLA 없음) |
+| Storage 중복 | `Standard_ZRS` | `Standard_LRS` |
+| Log Analytics 일일 상한 | 없음 | 5GB |
+| AKS API, Storage, ACR, Key Vault | 공용 접근 차단, Private Endpoint 전용 | 공용 엔드포인트 활성, `operatorIpRanges`만 허용하고 나머지 거부. Private Endpoint와 Entra 인증 유지 |
+| Foundry, 서빙 Gateway | 사설 전용 | 사설 전용(변경 없음) |
+| 작업 위치 | VNet 연결 관리 호스트 | `operatorIpRanges`에 포함된 운영자 PC |
+
+* 학습 worker 수와 GPU quota는 배포 outputs의 `trainMaxCount`, `serveMaxCount`를 따른다. 검증 프로필은 학습 worker 2개, 학습 GPU quota 2, 서빙 GPU quota 2다.
+  두 번째 서빙 노드는 RayService 새 클러스터 전환 중에만 사용한다.
+* 입력 환경 변수. 값에 테넌트 object ID, 이메일, IP 주소가 들어가므로 저장소에 커밋하지 않는다.
+
+| 환경 변수 | 내용 |
+|------|------|
+| `AZURE_LOCATION` | 배포 리전. A100 Spot 용량, APIM Standard v2, Foundry 모델을 모두 제공하는 리전 |
+| `OPERATOR_IP_RANGES` | 운영자 PC의 공용 IPv4 CIDR, 쉼표 구분(예: `203.0.113.10/32`). 프록시·VPN을 쓰면 실제 송신 주소를 확인한다 |
+| `AKS_ADMIN_GROUP_OBJECT_ID`, `MODEL_DEVELOPER_GROUP_OBJECT_ID` | Entra 그룹 object ID |
+| `APIM_PUBLISHER_EMAIL`, `APIM_PUBLISHER_NAME` | APIM 게시자 정보. 이름 기본값 `AI Platform Team` |
+| `PRIVATE_SERVING_HOSTNAME`, `PRIVATE_SERVING_CA_THUMBPRINT` | 서빙 호스트 이름, 사설 CA 지문(공용 CA면 생략) |
+| `FOUNDRY_DEPLOYMENT_NAME`, `FOUNDRY_MODEL_FORMAT`, `FOUNDRY_MODEL_NAME`, `FOUNDRY_MODEL_VERSION`, `FOUNDRY_DEPLOYMENT_SKU`, `FOUNDRY_DEPLOYMENT_CAPACITY` | Foundry 모델 배포. 형식 기본값 `OpenAI` |
+| `PLATFORM_PREFIX` | 리소스 이름 접두사. 기본값 `aifpval` |
+
+* 사전 점검이 다음을 추가로 확인한다.
+  * `network.operator`: 공용 IPv4 CIDR인지. 사설·예약 주소, IPv6, 접두사 길이 누락, `/31`(Storage IP 규칙 미지원), `/0`은 FAIL
+  * `quota.lowPriorityCores`: Spot GPU 풀은 VM 패밀리 quota가 아니라 리전 Spot vCPU quota를 쓴다. 필요량은 (`trainMaxCount` + `serveMaxCount`) × 24 = 96 vCPU다.
+    quota가 있어도 Spot 용량은 보장되지 않는다.
+* Spot 축출 영향
+  * 학습 중 축출되면 RayJob이 `FAILED`가 된다(`backoffLimit: 0`). 새 run id로 다시 제출한다. manifest가 게시되지 않으므로 평가·export가 그 run을 입력으로 받지 않는다.
+  * 서빙 노드가 축출되면 노드가 다시 확보될 때까지 AKS 백엔드 호출이 실패한다. 정규 가격 대체 풀은 없다.
+  * 서빙 풀 최소 노드가 0이므로 첫 RayService 배포 시 GPU 노드 확장 시간이 추가된다.
+* 비용 기준(작성 시점 소매 가격, USD). 실제 단가는 [Azure 가격 계산기](https://azure.microsoft.com/pricing/calculator/)로 다시 확인한다.
+
+| 항목 | 단가 | 일 비용 |
+|------|------|------|
+| APIM Standard v2 | 0.9589/시간 | 약 23.0 |
+| 시스템 노드 `Standard_D4ds_v5` 1대 | 0.292/시간 | 약 7.0 |
+| CPU 노드 `Standard_D8ds_v5` 1대 | 0.584/시간 | 약 14.0 |
+| ACR Premium | 1.67/일 | 1.67 |
+| `Standard_NC24ads_A100_v4` Spot | 0.984/시간(정규 5.326/시간), 리전과 시점에 따라 변동 | 사용 시간만 |
+
+* GPU 외 고정 비용은 하루 약 USD 50(로그 수집량과 Private Endpoint 제외)이다. 3일 검증의 예상 비용은 USD 150~250이다.
+* 리소스 그룹에 비용 예산과 50%, 80%, 100% 알림을 만든다. 예산은 알림만 보내고 지출을 막지 않는다.
+* 검증이 끝나면 [10의 검증 환경 일시 중지](10-operations-and-cleanup.md#검증-환경-일시-중지)로 GPU 노드를 0으로 줄이고 AKS를 중지하고 APIM을 삭제한다.
+
+```bash
+# 예시 값. 위 표의 나머지 환경 변수도 설정한다.
+export AZURE_LOCATION=japaneast OPERATOR_IP_RANGES=203.0.113.10/32
+scripts/preflight.sh --resource-group <rg> --params infra/parameters/validation-spot.bicepparam --certificate serving-chain.pem
+```
 
 ## 정적 검증
 
@@ -43,9 +101,9 @@ scripts/validate.sh
 
 ```text
 check     status   detail
-unit      PASS     430 passed
-bicep     PASS     infra/main.bicep, infra/parameters/example.bicepparam
-checkov   PASS     99 passed, 14 accepted findings (docs/guides/01-prerequisites.md)
+unit      PASS     477 passed
+bicep     PASS     infra/main.bicep, infra/parameters/example.bicepparam, infra/parameters/validation-spot.bicepparam
+checkov   PASS     97 passed, 15 accepted findings (docs/guides/01-prerequisites.md)
 live      NOT RUN  needs approval and a deployment: --live --context <outputs.json>
 ```
 
@@ -70,7 +128,8 @@ scripts/preflight.sh --resource-group <rg> --params infra/parameters/example.bic
 | `role.deployer` | Owner 또는 Contributor와 RBAC 관리 역할 | 조회 실패 시 UNVERIFIED. 사용자 지정 역할과 PIM 활성 전 역할은 평가하지 않음 |
 | `group.*` | AKS 관리자, 모델 개발자 Entra 그룹 존재 | 권한 부족은 UNVERIFIED |
 | `apim.sku` | 리전의 APIM Standard v2 제공 | 목록에 없으면 UNVERIFIED |
-| `sku.*`, `quota.*` | 노드 풀 VM 크기 제한, 리전·패밀리 vCPU 잔여량 | 조회 실패 시 UNVERIFIED |
+| `sku.*`, `quota.*` | 노드 풀 VM 크기 제한, 리전·패밀리 vCPU 잔여량. Spot GPU 풀은 `quota.lowPriorityCores` | 조회 실패 시 UNVERIFIED |
+| `network.operator` | `operatorIpRanges`가 공용 IPv4 CIDR인지. 비어 있으면 N/A | 해당 없음 |
 | `foundry.model`, `foundry.quota` | Foundry 모델 버전·SKU, 잔여 quota | 조회 실패 시 UNVERIFIED |
 | `dns.hostname`, `dns.zones` | 서빙 호스트 이름 형식, 기존 Private DNS 영역 충돌 | 조회 실패 시 UNVERIFIED |
 | `certificate*` | SAN, 체인, 유효 기간. 30일 이내 만료는 FAIL | 인증서 미지정 시 UNVERIFIED |
@@ -92,6 +151,9 @@ scripts/preflight.sh --context outputs/deployment.json --certificate serving-cha
 * 관리 호스트에서 실행한다. 배포 전 항목에 다음 항목을 더한다.
   * `dns.serving`: 서빙 호스트 이름이 `privateServingIp` 하나로만 해석되는지. Gateway는 APIM subnet만 허용하므로 연결은 시도하지 않는다.
   * `host.aks`, `host.storage`, `host.acr`, `host.keyvault`: 사설 주소로 해석되고 TCP 443 연결이 되는지
+* 검증 프로필(`operatorIpRanges` 있음)은 운영자 PC에서 실행한다.
+  * `host.*`: 공용 엔드포인트(AKS는 `fqdn`)로 TCP 443 연결이 되는지. 주소가 공용이어도 FAIL로 보지 않는다.
+  * `dns.serving`: N/A. 서빙 호스트 이름은 VNet 안에서만 해석된다.
 * `--context` 없이 실행하면 이 항목들은 N/A로 표시된다.
 
 ## live 검증
@@ -115,8 +177,9 @@ scripts/preflight.sh --context outputs/deployment.json --certificate serving-cha
 
 | 테스트 | 기대 결과 |
 |------|------|
-| `test_backend_settings_turn_off_public_access` | Storage, Key Vault, ACR, Foundry 공용 네트워크 `Disabled`. Storage Shared Key와 Blob 공개 접근, ACR 관리자 계정, Foundry 로컬 인증, AKS 로컬 계정 비활성. AKS 사설 클러스터이며 공용 FQDN 없음 |
-| `test_public_network_cannot_reach_data_or_serving_backends` | 공용망에서 Storage 403 `AuthorizationFailure`, Key Vault 403 `ForbiddenByConnection`, ACR 403, Foundry 403. 서빙 호스트 이름은 해석되지 않거나 사설 주소만 반환 |
+| `test_backend_settings_turn_off_public_access` | Storage, Key Vault, ACR, Foundry 공용 네트워크 `Disabled`. Storage·Key Vault·ACR 기본 동작 `Deny`, IP 규칙 없음, Storage·Key Vault 신뢰 서비스 우회 없음, ACR export 비활성. Storage Shared Key와 Blob 공개 접근, ACR 관리자 계정, Foundry 로컬 인증, AKS 로컬 계정 비활성. AKS 사설 클러스터이며 공용 FQDN 없음 |
+| 같은 테스트(검증 프로필) | Storage, Key Vault, ACR 공용 네트워크 `Enabled`, 기본 동작 `Deny`, IP 규칙이 `operatorIpRanges`와 정확히 같음. AKS 공용 API 서버이며 허용 IP 범위가 `operatorIpRanges`와 같음. ACR export 활성(공용 접근 중에는 비활성 불가). Foundry와 나머지 인증 항목은 기본 배포와 같음 |
+| `test_public_network_cannot_reach_data_or_serving_backends` | 공용망에서 Storage 403 `AuthorizationFailure`, Key Vault 403 `ForbiddenByConnection`, ACR 403, Foundry 403. 서빙 호스트 이름은 해석되지 않거나 사설 주소만 반환. 검증 프로필은 실행 위치가 허용 범위 안이므로 Foundry와 서빙 호스트 이름만 확인하고, IP 규칙은 위 설정 검사가 확인한다 |
 | `test_only_the_serving_gateway_has_a_load_balancer_address_and_it_is_private` | LoadBalancer Service는 `platform-gateway`에만 있고 주소는 `privateServingIp` 하나. 학습·서빙 namespace에 LoadBalancer, NodePort 없음 |
 | `test_unchanged_training_rayjob_passes_admission` | 수정하지 않은 학습 RayJob이 서버 dry-run 통과(대조군) |
 | `test_training_rayjob_cannot_target_the_serving_pool` | 작업자에 serving nodeSelector 또는 serving toleration을 넣으면 `ai-platform-rayjob-queue` 정책이 거부 |
@@ -138,7 +201,7 @@ scripts/preflight.sh --context outputs/deployment.json --certificate serving-cha
 
 * 실제 학습 성공, artifact 검증, export, RayService revision 일치, APIM 호출을 한 번에 확인한다. GPU 없는 실행은 이 검증을 대체하지 않는다.
 * 비용과 변경
-  * 학습 queue GPU 4개를 학습과 export 동안 사용하고, 서빙 전환 중 GPU 1개를 추가로 사용한다.
+  * 학습 queue GPU `trainMaxCount`개(기본 4, 검증 프로필 2)를 학습과 export 동안 사용하고, 서빙 전환 중 GPU 1개를 추가로 사용한다.
   * RayService `qwen-finetuned`가 새 revision으로 바뀌고 APIM 정책이 새 revision을 게시한다. 공개 중인 별칭의 revision 변경을 승인(`--allow-published-change`)한 상태로 배포한다.
   * 운영 배포가 아닌 검증용 배포에서 실행한다.
 * 스트림 검사: 응답 이벤트가 한 번에 도착하지 않고 0.05초 이상에 걸쳐 도착해야 한다. 게이트웨이 live 검사는 테스트 backend를 쓰므로 AKS Gateway(Istio)와 Ray Serve 구간의 버퍼링은 이 검사만 확인한다.
@@ -215,13 +278,13 @@ Baseline from this client, prompt and load; not an SLO.
 
 ### 로컬 검증
 
-* `scripts/validate.sh`: unit 430건 통과, bicep PASS, checkov 99건 통과와 허용 항목 14건, live NOT RUN, 종료 코드 0
+* `scripts/validate.sh`: unit 477건 통과, bicep PASS(매개변수 파일 2개 포함), checkov 97건 통과와 허용 항목 15건, live NOT RUN, 종료 코드 0
 * live 테스트 수집 확인: `pytest tests/live -rs`에서 20건 모두 "not executed" skip
   * 게이트웨이 11건, 격리 8건(매개변수 포함), 학습-서빙 1건
   * `--run-live`만 지정하면 종료 코드 4, `--context` 요구 메시지
   * `-k public_network`는 공용망 검사 1건만 선택
 * 학습-서빙 입력 처리: 임시 프로젝트에서 `gpuEnabled=false`는 skip, GPU 배포의 입력 누락은 실패와 입력 이름 6개 출력. 판정 코드를 제거하면 두 검사 모두 실패하는 것을 확인했다.
-* 격리 검사의 RayJob 생성 함수가 실제 학습 템플릿을 렌더링하고 작업자 GPU 요청(작업자당 1개, 4개)을 읽는 것을 확인했다.
+* 격리 검사의 RayJob 생성 함수가 실제 학습 템플릿을 렌더링하고 작업자 GPU 요청(작업자당 1개, 작업자 수는 `trainMaxCount`)을 읽는 것을 확인했다.
 * 최종 검토 후 수정과 추가 테스트 6건. 각 테스트가 수정 전에 실패하는 것을 확인했다.
   * `deploy.sh`: 공개 중인 AKS 별칭의 revision 변경 거부, `--allow-published-change` 지정 시 허용, 같은 revision 재적용 허용
   * `cleanup.py`: 이전 revision label을 가진 Pod가 남아 있으면 데이터 삭제 거부

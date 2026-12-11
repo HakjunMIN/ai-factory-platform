@@ -22,7 +22,7 @@ description: viggo 데이터셋 게시, 학습 이미지 빌드, Kueue 학습 �
 ## 기준 예제
 
 * 기준: Azure 공식 [Train an LLM with Ray on AKS](https://learn.microsoft.com/azure/aks/ray-train-llm)
-  * Qwen2.5-7B-Instruct, viggo 데이터셋, LLaMA-Factory, Ray Train worker 4개(worker당 GPU 1개)
+  * Qwen2.5-7B-Instruct, viggo 데이터셋, LLaMA-Factory, Ray Train worker `trainMaxCount`개(기본 4, 검증 프로필 2, worker당 GPU 1개)
   * 상위 문서: [Ray on AKS 개요](https://learn.microsoft.com/azure/aks/ray-overview), [Kueue 큐 구성](https://learn.microsoft.com/azure/aks/configure-ray-kueue-queues)
 * 학습 인자는 공식 예제 값을 유지한다. 운영 요건에 맞춰 다음을 변경했다.
 
@@ -87,17 +87,18 @@ description: viggo 데이터셋 게시, 학습 이미지 빌드, Kueue 학습 �
 
 * 모델 개발자 그룹에는 Storage 역할을 할당하지 않는다. 결과 확인 권한이 필요하면 운영자가 별도로 할당한다.
 * Storage와 ACR은 공용 네트워크 접근을 차단한다. 업로드, push, 결과 확인은 관리 호스트에서 수행한다.
+  [검증 프로필](09-validation.md#검증-프로필)은 `operatorIpRanges`에 포함된 운영자 PC에서 수행한다.
 
 ## 처리 흐름
 
 1. 관리 호스트에서 데이터셋을 내려받아 검증하고 `datasets/viggo/<revision>/`에 게시한다.
 2. 학습 이미지를 빌드해 ACR에 push하고 digest를 확인한다.
 3. `submit.sh`가 입력을 검증하고 RayJob을 `suspend: true`로 생성한다.
-4. Kueue가 `training` 큐 quota를 확인한 뒤 작업을 시작한다. head와 submitter는 `cpupool`, GPU worker 4개는 `trainpool`에 배치된다.
+4. Kueue가 `training` 큐 quota를 확인한 뒤 작업을 시작한다. head와 submitter는 `cpupool`, GPU worker `trainMaxCount`개는 `trainpool`에 배치된다.
 5. head에서 `train.py`가 실행된다.
    1. `artifacts/training/<run-id>/manifest.json`이 이미 있으면 즉시 실패한다.
    2. `datasets/viggo/<revision>/`를 내려받아 manifest의 크기·SHA-256과 대조한다.
-   3. Ray object store로 GPU 노드 4개에 데이터를 복사하고 노드별 SHA-256을 다시 확인한다.
+   3. Ray object store로 GPU 노드(`--workers`개)에 데이터를 복사하고 노드별 SHA-256을 다시 확인한다.
    4. `llamafactory-cli train`을 Ray 모드(`USE_RAY=1`)로 실행한다. 각 worker가 Hugging Face에서 고정 revision 모델을 내려받는다.
    5. adapter 파일 2개(`adapter_config.json`, `adapter_model.safetensors`)가 모두 있는 체크포인트를 정확히 1개 찾는다.
    6. 파일 목록과 SHA-256으로 manifest를 만들고 `artifacts/training/<run-id>/`에 게시한다.
@@ -166,7 +167,7 @@ echo "$TRAINING_IMAGE"
 ## 학습 제출
 
 > [!IMPORTANT]
-> 실제 제출은 GPU 4개를 사용한다. GPU quota와 비용 승인을 확인한 뒤 수행한다. `--dry-run`은 Azure와 클러스터에 접근하지 않는다.
+> 실제 제출은 GPU `trainMaxCount`개(기본 4, 검증 프로필 2)를 사용한다. GPU quota와 비용 승인을 확인한 뒤 수행한다. `--dry-run`은 Azure와 클러스터에 접근하지 않는다.
 
 ```bash
 export PYTHON=.venv/bin/python
@@ -194,11 +195,13 @@ samples/training/submit.sh outputs/deployment.json \
 | 종료 | `shutdownAfterJobFinishes: true`, `ttlSecondsAfterFinished: 300`, `backoffLimit: 0`(실패 시 RayJob 재시도 없음) |
 | submitter | `cpupool`, CPU 500m·메모리 1Gi, service account 토큰 미마운트 |
 | head | `cpupool`, CPU 2·메모리 8Gi, `num-cpus: "0"`(학습 task 미배치), `train-workload` service account와 Workload Identity label |
-| GPU worker | `gpu-workers` 4개, worker당 GPU 1·CPU 20·메모리 180Gi(request와 limit 동일), `trainpool` nodeSelector·toleration, service account 토큰 미마운트 |
+| GPU worker | `gpu-workers` `trainMaxCount`개(replicas·최소·최대 동일), worker당 GPU 1·CPU 20·메모리 180Gi(request와 limit 동일), `trainpool` nodeSelector·toleration, Spot toleration, service account 토큰 미마운트 |
 | 보안 컨텍스트 | 모든 Pod non-root(UID·GID 65532), seccomp `RuntimeDefault`, 권한 상승 금지, capability 전부 제거 |
 | 작업 공간 | `/tmp/ai-platform` emptyDir(데이터, 모델 캐시, 체크포인트), `/dev/shm` 메모리 emptyDir |
 
 * Workload Identity는 Storage에 접근하는 head에만 부여한다. worker는 Ray object store로 데이터를 받는다.
+* worker 수는 제출 시 배포 outputs의 `trainMaxCount`로 정한다. 같은 값이 entrypoint 인수 `--workers`로 `train.py`에 전달되어 Ray Train worker 수가 된다.
+  Kueue `training-gpu` quota도 같은 값으로 렌더링되므로([GPU 상한 동기화](02-platform-bootstrap.md#gpu-상한-동기화)) 한 번에 학습 1개만 승인된다.
 * ephemeral-storage request는 지정하지 않는다. `training` ClusterQueue가 이 자원을 다루지 않아 지정하면 승인되지 않는다.
 * worker 요청은 `Standard_NC24ads_A100_v4`(vCPU 24, 메모리 220GiB, A100 1개) 기준이다. 다른 GPU SKU를 쓰면 worker 요청과 [학습 큐](02-platform-bootstrap.md#학습-큐) quota를 함께 조정한다.
 * `/dev/shm`에는 크기 제한을 두지 않는다. Ray object store 기본 크기가 Pod 메모리 limit의 30%이고, 메모리 emptyDir 사용량은 Pod 메모리 limit에 포함된다.
@@ -210,10 +213,11 @@ samples/training/submit.sh outputs/deployment.json \
 | 방식 | SFT, LoRA rank 8, 대상 모듈 전체(`lora_target: all`) |
 | 데이터 | `viggo-train` 최대 1,000건, 평가 `viggo-val`, template `qwen`, `cutoff_len` 2048 |
 | 최적화 | 학습률 1.0e-4, cosine, warmup 0.1, epoch 5, bf16 |
-| 배치 | GPU당 1, gradient accumulation 8, worker 4(`PACK` 배치) |
+| 배치 | GPU당 1, gradient accumulation 8, worker `--workers`(`PACK` 배치). 유효 배치 크기는 worker 4개 32, 2개 16 |
 | 저장·평가 | 500 step마다, 학습 종료 시 저장 |
 
 * 전체 설정은 [train.py](../../samples/training/train.py)의 `training_config()`이고 manifest의 `trainingConfig`에 그대로 기록한다.
+* worker 수가 다르면 유효 배치 크기와 step 수가 달라지므로 결과를 비교할 때 manifest의 `trainingConfig.ray_num_workers`를 함께 확인한다.
 * 같은 이미지 digest, 데이터 revision, 설정으로 다시 실행해도 GPU 연산의 비결정성 때문에 가중치가 비트 단위로 같지는 않다.
 
 ## 상태 확인
@@ -233,7 +237,7 @@ kubectl --context "$AKS_NAME" -n model-training port-forward "svc/$CLUSTER-head-
 ```
 
 * 상태 값과 조치는 [02. 작업 상태 확인](02-platform-bootstrap.md#작업-상태-확인)을 따른다.
-* 정상 진행 순서: `queued` → `waiting-for-capacity`(GPU 노드 0 → 4 확장) → `starting` → `running` → `succeeded`
+* 정상 진행 순서: `queued` → `waiting-for-capacity`(GPU 노드 0 → `trainMaxCount` 확장) → `starting` → `running` → `succeeded`
 * submitter 로그(`job/<run-id>`)에는 `train.py`의 `[train]` 진행 로그와 LLaMA-Factory 학습 로그가 포함된다.
 * 클러스터에 Container insights가 없다. head와 worker 로그는 RayCluster가 삭제되는 종료 300초 후 사라지므로 그 전에 확인하거나 저장한다.
 * Ray Dashboard는 port-forward 후 `http://localhost:8265`에서 확인한다.
@@ -249,7 +253,7 @@ kubectl --context "$AKS_NAME" -n model-training port-forward "svc/$CLUSTER-head-
 | 데이터 revision 미게시, 해시 불일치 | `FAILED`, 게시 없음 | submitter 로그 |
 | GPU quota·노드 부족 | `waiting-for-capacity` 지속 | `scripts.status`, Workload 이벤트 |
 | 이미지 pull 실패 | `blocked` | `scripts.status` 상세 |
-| head 기준 900초 안에 GPU 노드 4개 미합류 | `FAILED` | submitter 로그 |
+| head 기준 900초 안에 GPU 노드 `--workers`개 미합류 | `FAILED` | submitter 로그 |
 | 학습 프로세스 오류 | `FAILED`, 게시 없음 | submitter·head 로그 |
 | adapter 체크포인트가 1개가 아님 | `FAILED`, 게시 없음 | submitter 로그 |
 | 업로드 실패 | `FAILED`, manifest 미게시 | submitter 로그 |

@@ -25,7 +25,7 @@ from scripts.lib.context import ConfigurationError, load_context
 from scripts.render import render_manifest
 from tests.test_artifacts import FakeContainer
 from tests.test_bootstrap import FAKE
-from tests.test_platform_manifests import admit, kind, pod
+from tests.test_platform_manifests import SPOT_TOLERATION, admit, deployment, pod, queue_quota
 from tests.test_training_contract import (
     DATASET_REVISION,
     MODEL_REVISION,
@@ -354,11 +354,9 @@ def test_export_job_requests_one_gpu_within_training_quota(tmp_path):
     assert requests == worker["resources"]["limits"]
     assert requests["nvidia.com/gpu"] == "1"
 
-    (queue,) = kind("queues/cluster-queues.yaml", "ClusterQueue")
-    quota = {
-        flavor["name"]: {item["name"]: item["nominalQuota"] for item in flavor["resources"]}
-        for flavor in queue["spec"]["resourceGroups"][0]["flavors"]
-    }
+    # The smallest training pool (one node) must still admit the export.
+    quota = queue_quota(deployment(tmp_path, trainMaxCount=1))
+    assert int(requests["nvidia.com/gpu"]) <= int(quota["training-gpu"]["nvidia.com/gpu"])
     assert cpu_millis(requests["cpu"]) <= cpu_millis(quota["training-gpu"]["cpu"])
     assert gibibytes(requests["memory"]) <= gibibytes(quota["training-gpu"]["memory"])
     cpu_pods = [templates(job)["head"], templates(job)["submitter"]]
@@ -377,6 +375,10 @@ def test_only_the_gpu_worker_gets_the_storage_identity(tmp_path):
         assert admit("pods", pod("model-training", spec), "model-training"), name
         if name == "gpu-worker":
             assert spec["nodeSelector"] == {"workload": "training"}
+            assert spec["tolerations"] == [
+                {"key": "workload", "operator": "Equal", "value": "training", "effect": "NoSchedule"},
+                SPOT_TOLERATION,
+            ]
             assert spec["serviceAccountName"] == "train-workload"
             assert labels["azure.workload.identity/use"] == "true"
         else:

@@ -6,6 +6,8 @@ from dataclasses import fields
 from functools import cache
 from pathlib import Path
 
+import pytest
+
 from scripts.lib.context import DeploymentContext
 from scripts.lib.network import validate_network
 
@@ -39,15 +41,22 @@ def resources(template):
             yield from resources(nested)
 
 
+PRIVATE_UNLESS_OPERATOR_RANGES = "[if(empty(parameters('allowedIpRanges')), 'Disabled', 'Enabled')]"
+
+
 def test_private_data_access_defaults():
     by_type = {resource["type"]: resource for resource in resources(compiled())}
+    assert by_type["Microsoft.CognitiveServices/accounts"]["properties"]["publicNetworkAccess"] == "Disabled"
+    # Operator ranges are an opt-in for validation from a workstation; the default empty list keeps them private.
     for resource_type in (
         "Microsoft.Storage/storageAccounts",
         "Microsoft.ContainerRegistry/registries",
         "Microsoft.KeyVault/vaults",
-        "Microsoft.CognitiveServices/accounts",
     ):
-        assert by_type[resource_type]["properties"]["publicNetworkAccess"] == "Disabled"
+        assert by_type[resource_type]["properties"]["publicNetworkAccess"] == PRIVATE_UNLESS_OPERATOR_RANGES
+    assert compiled()["parameters"]["operatorIpRanges"]["defaultValue"] == []
+    for name in ("storage", "acr", "keyvault"):
+        assert deployment(name)["properties"]["parameters"]["allowedIpRanges"] == {"value": "[parameters('operatorIpRanges')]"}
     storage = by_type["Microsoft.Storage/storageAccounts"]["properties"]
     assert storage["allowSharedKeyAccess"] is False
     assert storage["allowBlobPublicAccess"] is False
@@ -93,12 +102,16 @@ def test_no_credentials_in_outputs():
     assert template["parameters"]["deployFoundryModel"]["defaultValue"] is False
 
 
-def module(name):
+def deployment(name):
     return next(
-        resource["properties"]["template"]
+        resource
         for resource in resources(compiled())
         if resource["type"] == "Microsoft.Resources/deployments" and resource["name"] == name
     )
+
+
+def module(name):
+    return deployment(name)["properties"]["template"]
 
 
 def of_type(template, resource_type):
@@ -121,8 +134,23 @@ def test_aks_cluster_is_private_and_entra_only():
     aks = module("aks")
     (cluster,) = of_type(aks, "Microsoft.ContainerService/managedClusters")
     properties = cluster["properties"]
-    assert properties["apiServerAccessProfile"]["enablePrivateCluster"] is True
-    assert properties["apiServerAccessProfile"]["enablePrivateClusterPublicFQDN"] is False
+    assert properties["apiServerAccessProfile"] == (
+        "[if(empty(parameters('authorizedIpRanges')), variables('privateApiServer'), variables('operatorApiServer'))]"
+    )
+    assert aks["variables"]["privateApiServer"] == {
+        "enablePrivateCluster": True,
+        "enablePrivateClusterPublicFQDN": False,
+        "privateDNSZone": "system",
+    }
+    # Authorized IP ranges can't be combined with a private cluster, so operator ranges select a public API server.
+    assert aks["variables"]["operatorApiServer"] == {
+        "enablePrivateCluster": False,
+        "authorizedIPRanges": "[parameters('authorizedIpRanges')]",
+    }
+    assert deployment("aks")["properties"]["parameters"]["authorizedIpRanges"] == {"value": "[parameters('operatorIpRanges')]"}
+    assert cluster["sku"]["tier"] == "[parameters('tier')]"
+    tier = compiled()["parameters"]["aksTier"]
+    assert (tier["defaultValue"], tier["allowedValues"]) == ("Standard", ["Free", "Standard"])
     assert properties["disableLocalAccounts"] is True
     assert properties["aadProfile"]["managed"] is True
     assert properties["aadProfile"]["enableAzureRBAC"] is True
@@ -138,6 +166,10 @@ def test_aks_cluster_is_private_and_entra_only():
     (system,) = properties["agentPoolProfiles"]
     assert system["mode"] == "System"
     assert system["nodeTaints"] == ["CriticalAddonsOnly=true:NoSchedule"]
+    assert system["count"] == system["minCount"] == "[parameters('systemMinCount')]"
+    assert system["maxCount"] == 3
+    minimum = compiled()["parameters"]["systemMinCount"]
+    assert (minimum["defaultValue"], minimum["minValue"], minimum["maxValue"]) == (2, 1, 3)
 
     user_role_grants = [
         item
@@ -166,7 +198,48 @@ def test_node_pools_isolate_training_and_serving():
         assert literal(aks, pool["properties"]["gpuProfile"]) == {"driver": "Install", "nvidia": {"managementMode": "Managed"}}
         assert literal(aks, pool["properties"]["upgradeSettings"])["maxSurge"] == "0"
         assert pool["properties"]["enableAutoScaling"] is True
+        # Evicted Spot nodes are deleted, so they never hold quota; -1 caps the price at the regular rate.
+        assert pool["properties"]["scaleSetPriority"] == "[parameters('gpuPriority')]"
+        assert pool["properties"]["scaleSetEvictionPolicy"] == "[if(equals(parameters('gpuPriority'), 'Spot'), 'Delete', null())]"
+        assert pool["properties"]["spotMaxPrice"] == "[if(equals(parameters('gpuPriority'), 'Spot'), -1, null())]"
     assert pools["training"]["properties"]["minCount"] == 0
+    assert pools["serving"]["properties"]["count"] == pools["serving"]["properties"]["minCount"] == "[parameters('serveMinCount')]"
+    parameters = compiled()["parameters"]
+    assert (parameters["gpuPriority"]["defaultValue"], parameters["gpuPriority"]["allowedValues"]) == ("Regular", ["Regular", "Spot"])
+    assert (parameters["serveMinCount"]["defaultValue"], parameters["serveMinCount"]["minValue"]) == (1, 0)
+
+
+EACH_RANGE = "parameters('allowedIpRanges')[copyIndex('ipRules')]"
+
+
+def ip_rule(acls):
+    (copy,) = acls["copy"]
+    assert (copy["name"], copy["count"]) == ("ipRules", "[length(parameters('allowedIpRanges'))]")
+    return copy["input"]
+
+
+def test_operator_ranges_open_data_services_only_to_the_listed_addresses():
+    (storage,) = of_type(module("storage"), "Microsoft.Storage/storageAccounts")
+    acls = storage["properties"]["networkAcls"]
+    assert (acls["defaultAction"], acls["bypass"], acls["virtualNetworkRules"]) == ("Deny", "None", [])
+    # Storage IP rules reject /31 and /32 prefixes, so a single address is passed without its prefix.
+    assert ip_rule(acls) == {
+        "action": "Allow",
+        "value": f"[if(endsWith({EACH_RANGE}, '/32'), substring({EACH_RANGE}, 0, sub(length({EACH_RANGE}), 3)), {EACH_RANGE})]",
+    }
+
+    (vault,) = of_type(module("keyvault"), "Microsoft.KeyVault/vaults")
+    acls = vault["properties"]["networkAcls"]
+    assert (acls["defaultAction"], acls["bypass"], acls["virtualNetworkRules"]) == ("Deny", "None", [])
+    assert ip_rule(acls) == {"value": f"[{EACH_RANGE}]"}
+
+    (registry,) = of_type(module("acr"), "Microsoft.ContainerRegistry/registries")
+    properties = registry["properties"]
+    assert properties["networkRuleBypassOptions"] == "None"
+    assert properties["networkRuleSet"]["defaultAction"] == "Deny"
+    assert ip_rule(properties["networkRuleSet"]) == {"action": "Allow", "value": f"[{EACH_RANGE}]"}
+    # ACR can disable artifact export only while public network access is disabled.
+    assert properties["policies"]["exportPolicy"]["status"] == "[if(empty(parameters('allowedIpRanges')), 'disabled', 'enabled')]"
 
 
 def test_federated_subjects_match_service_accounts():
@@ -320,27 +393,48 @@ def test_rate_limit_is_an_operator_input():
     assert (parameter["defaultValue"], parameter["minValue"]) == (60, 1)
 
 
-def test_example_parameters_pass_network_validation():
-    env = {
-        **os.environ,
-        "AZURE_LOCATION": "eastus2",
-        "PRIVATE_SERVING_HOSTNAME": "models.serving.example.internal",
-        "APIM_PUBLISHER_EMAIL": "platform@example.com",
-        "AKS_ADMIN_GROUP_OBJECT_ID": "00000000-0000-0000-0000-000000000001",
-        "MODEL_DEVELOPER_GROUP_OBJECT_ID": "00000000-0000-0000-0000-000000000002",
-    }
+EXAMPLE_ENV = {
+    "AZURE_LOCATION": "eastus2",
+    "PRIVATE_SERVING_HOSTNAME": "models.serving.example.internal",
+    "APIM_PUBLISHER_EMAIL": "platform@example.com",
+    "AKS_ADMIN_GROUP_OBJECT_ID": "00000000-0000-0000-0000-000000000001",
+    "MODEL_DEVELOPER_GROUP_OBJECT_ID": "00000000-0000-0000-0000-000000000002",
+}
+VALIDATION_ENV = {
+    **EXAMPLE_ENV,
+    "OPERATOR_IP_RANGES": "203.0.113.10/32,198.51.100.0/28",
+    "FOUNDRY_DEPLOYMENT_NAME": "chat",
+    "FOUNDRY_MODEL_NAME": "gpt-4.1-mini",
+    "FOUNDRY_MODEL_VERSION": "2025-04-14",
+    "FOUNDRY_DEPLOYMENT_SKU": "GlobalStandard",
+    "FOUNDRY_DEPLOYMENT_CAPACITY": "10",
+}
+
+
+def built_parameters(file_name, env):
     result = subprocess.run(
-        ["az", "bicep", "build-params", "--file", str(ROOT / "infra/parameters/example.bicepparam"), "--stdout"],
+        ["az", "bicep", "build-params", "--file", str(ROOT / "infra/parameters" / file_name), "--stdout"],
         capture_output=True,
         text=True,
         check=False,
-        env=env,
+        env={**os.environ, **env},
     )
     assert result.returncode == 0, result.stderr
     supplied = json.loads(json.loads(result.stdout)["parametersJson"])["parameters"]
     defaults = {name: spec.get("defaultValue") for name, spec in compiled()["parameters"].items()}
-    values = {**defaults, **{name: item["value"] for name, item in supplied.items()}}
+    return {**defaults, **{name: item["value"] for name, item in supplied.items()}}
+
+
+@pytest.mark.parametrize(("file_name", "env"), [("example.bicepparam", EXAMPLE_ENV), ("validation-spot.bicepparam", VALIDATION_ENV)])
+def test_parameter_files_pass_network_validation(file_name, env):
+    values = built_parameters(file_name, env)
     validate_network({key: value for key, value in values.items() if isinstance(value, str)})
+
+
+def test_validation_profile_reads_every_operator_range():
+    values = built_parameters("validation-spot.bicepparam", VALIDATION_ENV)
+    assert values["operatorIpRanges"] == ["203.0.113.10/32", "198.51.100.0/28"]
+    assert built_parameters("example.bicepparam", EXAMPLE_ENV)["operatorIpRanges"] == []
 
 
 def by_name_fragment(items, fragment):

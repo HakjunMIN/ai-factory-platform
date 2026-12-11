@@ -37,13 +37,18 @@ description: 사설 AKS 클러스터, 학습·서빙 노드 풀 분리, KubeRay�
 
 | 풀 | 모드 | OS | 기본 VM | 노드 수 | label | taint | 배치 대상 |
 |------|------|------|------|------|------|------|------|
-| `systempool` | System | AzureLinux | `Standard_D4ds_v5` | 2~3 | 없음 | `CriticalAddonsOnly=true:NoSchedule` | AKS 시스템 구성 요소 |
+| `systempool` | System | AzureLinux | `Standard_D4ds_v5` | `systemMinCount`(2)~3 | 없음 | `CriticalAddonsOnly=true:NoSchedule` | AKS 시스템 구성 요소 |
 | `cpupool` | User | AzureLinux | `Standard_D8ds_v5` | 1~`cpuMaxCount`(3) | `workload=cpu` | 없음 | Operator, Ray head, 작업 submitter |
 | `trainpool` | User | Ubuntu | `Standard_NC24ads_A100_v4` | 0~`trainMaxCount`(4) | `workload=training` | `workload=training:NoSchedule` | 학습 Ray GPU worker |
-| `servepool` | User | Ubuntu | `Standard_NC24ads_A100_v4` | 1~`serveMaxCount`(2) | `workload=serving` | `workload=serving:NoSchedule` | 서빙 RayService |
+| `servepool` | User | Ubuntu | `Standard_NC24ads_A100_v4` | `serveMinCount`(1)~`serveMaxCount`(2) | `workload=serving` | `workload=serving:NoSchedule` | 서빙 RayService |
 
 * GPU 풀은 `enableGpu=true`일 때만 생성한다. 기본값은 `false`다.
-* 학습 풀은 최소 0노드다. 학습 작업이 없으면 GPU 비용이 발생하지 않는다. 서빙 풀은 상시 1노드를 유지한다.
+* 학습 풀은 최소 0노드다. 학습 작업이 없으면 GPU 비용이 발생하지 않는다. 서빙 풀은 기본값으로 상시 1노드를 유지한다.
+* `gpuPriority=Spot`([검증 프로필](09-validation.md#검증-프로필))이면 학습·서빙 풀을 Spot VM으로 만든다.
+  * 축출 정책 `Delete`, 최대 가격 `-1`(정규 가격 이하에서 축출하지 않음). 정규 가격으로 대체하는 풀은 만들지 않는다.
+  * AKS가 Spot 노드에 `kubernetes.azure.com/scalesetpriority=spot:NoSchedule` taint를 자동으로 붙인다.
+    GPU 작업 템플릿과 `training-gpu` flavor는 이 toleration을 항상 포함한다. 정규 가격 풀에는 이 taint가 없으므로 영향이 없다.
+  * Spot VM은 Azure가 용량을 회수하면 언제든 축출된다. 우선순위, 축출 정책, 최대 가격은 노드 풀 생성 후 바꿀 수 없다.
 * 학습 풀과 서빙 풀은 label과 taint 값이 서로 다르다. 한 풀의 toleration으로 다른 풀에 배치되지 않는다.
 * 같은 클러스터의 노드 풀 작업 충돌을 피하기 위해 `cpupool` → `trainpool` → `servepool` 순서로 생성한다.
 
@@ -118,24 +123,26 @@ description: 사설 AKS 클러스터, 학습·서빙 노드 풀 분리, KubeRay�
 
 ### GPU 상한 동기화
 
-GPU 상한은 세 곳에 같은 값으로 존재한다. GPU VM 크기나 최대 노드 수를 바꾸면 세 곳을 함께 수정한다.
+GPU 상한의 기준은 배포 outputs의 `trainMaxCount`, `serveMaxCount`(노드 풀 최대 노드 수)다.
+부트스트랩이 이 값으로 namespace quota와 Kueue quota를 렌더링해 적용한다. 최대 노드 수를 바꾸면 재배포 후 부트스트랩을 다시 실행한다.
 
-| 위치 | 값 | 기준 |
-|------|------|------|
-| [main.bicep](../../infra/main.bicep) `trainMaxCount`, `serveMaxCount` | 4, 2 | 노드 풀 최대 노드 수 |
-| [quotas.yaml](../../platform/policies/quotas.yaml) `requests.nvidia.com/gpu` | 학습 4, 서빙 2 | namespace GPU 상한 |
-| [cluster-queues.yaml](../../platform/queues/cluster-queues.yaml) `training-gpu` | GPU 4, CPU 80, 메모리 720Gi | Kueue quota |
+| 위치 | 렌더링 값 | 기본 배포(4, 2) | 검증 프로필(2, 2) |
+|------|------|------|------|
+| [quotas.yaml](../../platform/policies/quotas.yaml) `requests.nvidia.com/gpu` | 학습 `trainMaxCount`, 서빙 `serveMaxCount` | 학습 4, 서빙 2 | 학습 2, 서빙 2 |
+| [cluster-queues.yaml](../../platform/queues/cluster-queues.yaml) `training-gpu` | GPU `trainMaxCount`, CPU 20×`trainMaxCount`, 메모리 180Gi×`trainMaxCount` | GPU 4, CPU 80, 메모리 720Gi | GPU 2, CPU 40, 메모리 360Gi |
 
 * 기준 VM은 노드당 A100 1개, vCPU 24, 메모리 220GiB다. Kueue CPU·메모리 quota는 노드 할당 가능량보다 작게 잡았다.
-* `test_gpu_quotas_match_node_pool_ceilings`가 Bicep 기본값과 두 YAML의 GPU 값 일치를 검사한다.
-* 노드당 GPU 수가 다른 VM 크기를 쓰면 GPU 상한 = 최대 노드 수 × 노드당 GPU 수로 다시 계산한다.
+* 계산은 [bootstrap_values.py](../../scripts/bootstrap_values.py)의 `quota_values`다. 노드당 GPU 1개를 가정한다.
+  노드당 GPU 수나 할당 가능량이 다른 VM 크기를 쓰면 `quota_values`와 `TRAINING_NODE_CPU`, `TRAINING_NODE_MEMORY_GI`를 함께 바꾼다.
+* `test_gpu_quotas_follow_the_deployed_node_pool_ceilings`가 outputs 값별 렌더링 결과를,
+  `test_bootstrap_renders_gpu_quotas_from_deployment_outputs`가 부트스트랩이 적용하는 quota를 검사한다.
 
 ## 학습 큐
 
 | 객체 | 설정 |
 |------|------|
 | ResourceFlavor `training-cpu` | nodeLabel `workload=cpu` |
-| ResourceFlavor `training-gpu` | nodeLabel `workload=training`, toleration `workload=training:NoSchedule` |
+| ResourceFlavor `training-gpu` | nodeLabel `workload=training`, toleration `workload=training:NoSchedule`, `kubernetes.azure.com/scalesetpriority=spot:NoSchedule` |
 | ClusterQueue `training` | `model-training` namespace 전용, `BestEffortFIFO`, 큐 내 선점 없음, cohort 없음 |
 | LocalQueue `training` | `model-training` namespace |
 
@@ -155,6 +162,7 @@ Task 4 학습 샘플은 다음 규칙을 따른다. 직접 작성하는 RayJob�
   Kueue webhook이 이 필드를 생략한 RayJob을 `null`로 직렬화하고, KubeRay 1.6.1 CRD 스키마가 이를 거부한다.
 * head: nodeSelector `workload: cpu`
 * GPU worker: nodeSelector `workload: training`, toleration `workload=training:NoSchedule`
+  * Spot 학습 풀에서 실행하려면 toleration `kubernetes.azure.com/scalesetpriority=spot:NoSchedule`을 추가한다. 학습 샘플은 항상 포함한다.
 * 기본 제출 방식(K8sJobMode): `submitterPodTemplate`에 nodeSelector `workload: cpu`
 * `nodeName`, 와일드카드 toleration 사용 금지
 * Storage 접근 Pod: `serviceAccountName: train-workload`, label `azure.workload.identity/use: "true"`
@@ -191,6 +199,7 @@ az deployment group show --resource-group "$RESOURCE_GROUP" --name "$DEPLOYMENT"
 ### 실행 조건
 
 * VNet에 연결된 관리 호스트에서 실행한다. API 서버는 사설 주소만 갖는다.
+  * [검증 프로필](09-validation.md#검증-프로필)은 `operatorIpRanges`에 포함된 운영자 PC에서 실행한다. API 서버는 공용 주소를 갖고 이 범위만 허용한다.
 * 실행자는 AKS 관리자 그룹 구성원이고 `az login`을 완료한 상태다.
 * 필요 도구: Azure CLI, kubectl, kubelogin, Helm 3 또는 4, 프로젝트 `.venv`
 * 관리 호스트는 Helm chart 저장소(`ray-project.github.io`, `registry.k8s.io`)에 접근할 수 있어야 한다.

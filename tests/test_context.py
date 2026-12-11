@@ -27,6 +27,10 @@ def outputs():
         **{name: {"type": "String", "value": value} for name, value in strings.items()},
         "gpuEnabled": {"type": "Bool", "value": False},
         "foundryDeploymentName": {"type": "String", "value": None},
+        "gpuPriority": {"type": "String", "value": "Regular"},
+        "trainMaxCount": {"type": "Int", "value": 4},
+        "serveMaxCount": {"type": "Int", "value": 2},
+        "operatorIpRanges": {"type": "Array", "value": []},
     }
 
 
@@ -66,6 +70,34 @@ def test_context_reads_arm_envelope_and_enabled_backend(tmp_path):
     require_backend(context, "foundry")
     assert context.storageAccountName == "examplemodels"
     assert context.apimName == "apim-example"
+
+
+def test_context_reads_the_validation_profile(tmp_path):
+    data = outputs()
+    data["gpuPriority"]["value"] = "Spot"
+    data["trainMaxCount"]["value"] = 2
+    data["operatorIpRanges"]["value"] = ["203.0.113.10/32"]
+    context = load_context(save(tmp_path, data))
+    assert (context.gpuPriority, context.trainMaxCount, context.serveMaxCount) == ("Spot", 2, 2)
+    assert context.operatorIpRanges == ("203.0.113.10/32",)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("gpuPriority", "spot"),
+        ("trainMaxCount", True),
+        ("trainMaxCount", 0),
+        ("serveMaxCount", "2"),
+        ("operatorIpRanges", "203.0.113.10/32"),
+        ("operatorIpRanges", [""]),
+    ],
+)
+def test_invalid_profile_outputs_fail(tmp_path, key, value):
+    data = outputs()
+    data[key]["value"] = value
+    with pytest.raises(ConfigurationError, match=key):
+        load_context(save(tmp_path, data))
 
 
 def model(**updates):

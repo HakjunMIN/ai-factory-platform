@@ -25,7 +25,8 @@ def pinned_image(context: DeploymentContext, image: str) -> str:
 
 def job_values(
     context: DeploymentContext, image: str, dataset_revision: str, run_id: str | None = None
-) -> dict[str, str]:
+) -> dict[str, str | int]:
+    """Values for rayjob.yaml.tmpl; the job uses one GPU worker per node of the training pool (trainMaxCount)."""
     run_id = default_run_id() if run_id is None else run_id
     if not RUN_ID.fullmatch(run_id):
         raise ConfigurationError("run id must be a lowercase DNS label of at most 40 characters")
@@ -37,6 +38,7 @@ def job_values(
         "TRAINING_IMAGE": image,
         "DATASET_REVISION": dataset_revision,
         "AZURE_STORAGE_ACCOUNT_NAME": context.storageAccountName,
+        "TRAIN_WORKERS": context.trainMaxCount,
     }
 
 

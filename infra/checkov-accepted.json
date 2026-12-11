@@ -1,13 +1,14 @@
 {
+  "CKV_AZURE_139": "ACR public networking: false positive, the default empty operatorIpRanges keeps it disabled; the scanner cannot evaluate the expression",
   "CKV_AZURE_166": "ACR image quarantine: unresolved, decided by the subscription Defender for Containers policy",
   "CKV_AZURE_172": "AKS secret rotation: false positive, enableSecretRotation is the string 'true'",
   "CKV_AZURE_174": "APIM public access: intended, gateway and developer portal are public by design",
+  "CKV_AZURE_189": "Key Vault public access: false positive, the default empty operatorIpRanges keeps it disabled; the scanner cannot evaluate the expression",
   "CKV_AZURE_206": "Storage replication: false positive, default is Standard_ZRS",
   "CKV_AZURE_226": "AKS ephemeral OS disk: false positive, AKS defaults to ephemeral when the VM size allows",
   "CKV_AZURE_227": "AKS host encryption: unresolved, needs feature registration before the first deployment",
   "CKV_AZURE_36": "Storage trusted services bypass: intended, bypass None is stricter",
   "CKV_AZURE_4": "AKS Azure Monitor logging: false positive, Container Insights uses azureMonitorProfile.containerInsights, the scanner reads only the omsagent add-on",
   "CKV_AZURE_43": "Storage naming: false positive, the scanner cannot evaluate the name expression",
-  "CKV_AZURE_6": "AKS authorized IP ranges: false positive, not available on private clusters",
   "CKV_AZURE_8": "AKS dashboard: false positive, the dashboard add-on no longer exists"
 }

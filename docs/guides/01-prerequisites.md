@@ -40,6 +40,8 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
   * `privatelink.services.ai.azure.com`
   * `privateServingHostname`의 상위 도메인 영역
 * 같은 이름의 Private DNS 영역이 이미 해당 VNet에 연결되어 있으면 연결이 충돌한다. 기존 중앙 DNS 영역 사용 여부를 배포 전에 결정한다.
+* 관리 호스트 없이 수행하는 단기 검증은 [검증 프로필](09-validation.md#검증-프로필)을 쓴다.
+  AKS API, Storage, ACR, Key Vault를 `operatorIpRanges`의 공용 IPv4에만 열고, Foundry와 서빙 Gateway는 사설 전용으로 유지한다.
 
 ## 권한과 Entra 준비
 
@@ -75,6 +77,9 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
 * vCPU quota 확인: `az vm list-usage --location "$AZURE_LOCATION" -o table`에서 선택한 GPU 패밀리의 잔여 vCPU를 확인한다.
   예: `Standard_NC24ads_A100_v4` 기본 최대 6노드(학습 4, 서빙 2)는 해당 패밀리 vCPU 144개가 필요하다.
   GPU 풀 업그레이드는 추가 노드를 만들지 않으므로(`maxSurge: 0`) 업그레이드용 여유 quota는 필요 없다.
+* Spot GPU 풀(`gpuPriority=Spot`)은 VM 패밀리·리전 전체 quota가 아니라 리전 Spot vCPU quota(`lowPriorityCores`)를 쓴다.
+  검증 프로필(학습 2, 서빙 2)은 96 vCPU가 필요하다. Spot quota는 용량을 보장하지 않고 Spot VM은 언제든 축출될 수 있다.
+  근거: [AKS Spot 노드 풀](https://learn.microsoft.com/azure/aks/spot-node-pool), [Spot VM quota](https://learn.microsoft.com/azure/virtual-machines/spot-vms)
 * Foundry 모델 가용성 확인:
 
   ```bash
@@ -148,12 +153,16 @@ az bicep build --file infra/main.bicep --outfile "$scan_dir/main.json"
 rm -rf "$scan_dir"
 ```
 
-* 기준 결과(Checkov 3.4.14): ARM 74개 리소스 중 통과 99건, 실패 14건. Bicep 통과 25건, 실패 14건, 파싱 제외 4개 파일
+* 기준 결과(Checkov 3.4.14): ARM 74개 리소스 중 통과 97건, 실패 15건. Bicep 통과 23건, 실패 15건, 파싱 제외 4개 파일
   * 06 모델 API 단계에서 APIM 리소스 8개가 추가되었고 `apim.bicep`이 Bicep 파싱 제외로 바뀌었다.
     추가 리소스에 해당하는 Checkov 검사는 없으며 APIM 리소스는 ARM 검사에서 그대로 확인한다. ARM 통과·실패 건수는 변하지 않았다.
   * 07 개발자 포털 단계에서 Product 그룹 연결과 포털 로그인 설정 2개가 추가되었다. 해당 Checkov 검사는 없고 통과·실패 건수는 변하지 않았다.
   * 10 운영 단계에서 Azure Monitor 작업 영역, 데이터 수집 엔드포인트·규칙·연결, AKS 진단 설정, 경고 리소스 14개가 추가되었다.
     해당 Checkov 검사는 없고 통과·실패 건수는 변하지 않았다. `alerts.bicep`은 Bicep 검사에서 그대로 해석된다.
+  * 검증 프로필(`operatorIpRanges`)로 ACR·Storage·Key Vault 공용 접근과 AKS API 서버 형태가 조건식이 되었다.
+    검사기가 조건식을 평가하지 못해 결과가 다음과 같이 바뀌었다. 기본값 동작은 `tests/test_infra_contract.py`가 확인한다.
+    * ARM: CKV_AZURE_139·CKV_AZURE_189는 통과에서 실패(오탐)로 바뀌고 CKV_AZURE_6은 보고되지 않는다.
+    * Bicep: CKV_AZURE_139는 통과에서 실패(오탐)로 바뀌고 CKV_AZURE_189는 보고되지 않는다.
 * 실패 항목은 일괄 suppress하지 않고 아래와 같이 개별 판단한다.
 
 | 검사 | 대상 | 판단 | 근거 |
@@ -163,10 +172,12 @@ rm -rf "$scan_dir"
 | CKV_AZURE_206 | Storage 복제 | 오탐 | 기본값은 `Standard_ZRS`다. 검사기가 모듈 매개변수 값을 해석하지 못한다. `Standard_LRS`는 가용 영역이 없는 리전용 선택지다. |
 | CKV_AZURE_43 | Storage 이름 규칙 | 오탐 | 이름은 소문자·숫자 3~8자 접두사와 `uniqueString`을 24자로 자른 값이다. 검사기가 식을 해석하지 못한다. |
 | CKV_AZURE_166 | ACR 이미지 격리 | 미해결 | 격리 정책은 스캐너 연동 없이 켜면 모든 pull을 막는다. 현재는 digest 고정 이미지를 사용한다. Microsoft Defender for Containers 적용은 구독 보안 정책으로 결정한다. |
+| CKV_AZURE_139 | ACR 공용 네트워크 | 오탐 | 기본값 `operatorIpRanges = []`이면 `publicNetworkAccess`는 `Disabled`다. 검사기가 조건식을 해석하지 못한다. 검증 프로필만 운영자 IP를 허용하고 기본 동작은 `Deny`다([09. 검증](09-validation.md)). |
+| CKV_AZURE_189 | Key Vault 공용 네트워크 | 오탐 | 기본값 `operatorIpRanges = []`이면 `publicNetworkAccess`는 `Disabled`다. 검사기가 조건식을 해석하지 못한다. 검증 프로필은 운영자 IP만 허용하고 `bypass: None`, 기본 동작 `Deny`를 유지한다. |
 | CKV_AZURE_172 | AKS 비밀 회전 | 오탐 | `enableSecretRotation: 'true'`를 설정했다. AKS 애드온 `config`는 문자열 맵인데 검사기는 boolean 값을 기대한다. |
 | CKV_AZURE_8 | AKS 대시보드 비활성 | 오탐 | 검사기는 `kubeDashboard` 애드온 항목을 요구한다. AKS 대시보드 애드온은 제거되어 포털 Kubernetes 리소스 보기로 대체되었고, 템플릿은 대시보드를 설치하지 않는다. |
 | CKV_AZURE_226 | AKS 임시 OS 디스크 | 오탐 | 검사기는 명시적 `osDiskType`만 확인한다. AKS는 VM 크기가 지원하고 임시 저장소가 128GiB 이상이며 OS 디스크 크기를 지정하지 않으면 임시 OS 디스크를 기본 사용한다. `Standard_D4ds_v5`는 150GiB다. system VM 크기를 바꾸면 관리 디스크로 바뀔 수 있다. |
-| CKV_AZURE_6 | AKS API 허용 IP 범위 | 오탐 | 허용 IP 범위는 private cluster에서 사용할 수 없다. API 서버는 사설 주소만 갖는다. |
+| CKV_AZURE_6 | AKS API 허용 IP 범위 | 해당 없음 | 기본 private cluster에는 허용 IP 범위를 쓸 수 없고 API 서버는 사설 주소만 갖는다. 검증 프로필은 `operatorIpRanges`를 허용 IP 범위로 설정한다. 조건식이 된 뒤 ARM 검사에서 보고되지 않아 승인 목록에서 뺐다. Bicep 검사는 이전과 같이 실패로 보고한다. |
 | CKV_AZURE_168 | 노드당 최대 Pod 수 | 오탐 | Bicep 검사에서 조건부 GPU 풀만 실패한다. `maxPods`는 110이며 ARM 검사는 통과한다. |
 | CKV_AZURE_4 | AKS Azure Monitor 로깅 | 오탐 | 검사기는 `addonProfiles.omsagent` 애드온만 확인한다. Container Insights는 공식 AKS 템플릿과 같이 `azureMonitorProfile.containerInsights`와 데이터 수집 규칙 연결로 구성했다. 관리형 Prometheus와 `kube-audit-admin` 진단 로그도 켜져 있다([10. 운영](10-operations-and-cleanup.md)). |
 | CKV_AZURE_227 | AKS 호스트 암호화 | 미해결 | 클러스터나 노드 풀 생성 시점에만 설정할 수 있다. `Microsoft.Compute/EncryptionAtHost` 기능 등록과 리전·VM 크기 지원이 필요하다. 첫 배포 전에 결정한다. |

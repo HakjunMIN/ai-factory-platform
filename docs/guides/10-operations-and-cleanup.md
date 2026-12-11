@@ -15,6 +15,7 @@ description: 관측 구성과 수집 상태 확인, 지표·로그 조회, 기�
 * 전제
   * [02. 배포](02-platform-bootstrap.md#배포) 완료, `outputs/deployment.json` 보유
   * 클러스터 명령은 VNet에 연결된 관리 호스트에서 `az aks get-credentials`, `kubelogin convert-kubeconfig -l azurecli` 실행 후 사용
+    ([검증 프로필](09-validation.md#검증-프로필)은 `operatorIpRanges`에 포함된 운영자 PC)
 * 알림 임계값은 초기값이며 SLO가 아니다. 측정 후 조정한다.
 
 ## 관측 구성
@@ -329,6 +330,38 @@ done
 | Log Analytics | `logRetentionInDays`, 기본 30일 | 로그 보존 기간 |
 
 * Storage에는 수명 주기 관리 정책이 없다. 이전 버전 정리는 위 절차로 수행한다.
+
+## 검증 환경 일시 중지
+
+[검증 프로필](09-validation.md#검증-프로필) 배포는 검증이 끝나면 데이터와 클러스터 상태를 남기고 고정 비용을 줄인다.
+
+1. 실행 중인 RayJob과 RayService를 [정리](#정리) 절차로 삭제한다. RayService가 남아 있으면 AKS 시작 시 GPU 노드를 다시 요청한다.
+2. GPU 노드가 0인지 확인한다. 학습·서빙 풀은 최소 0노드이므로 GPU Pod가 없으면 cluster autoscaler가 줄인다.
+
+   ```bash
+   az aks nodepool list --resource-group <리소스 그룹> --cluster-name <AKS 이름> \
+     --query "[?name=='trainpool' || name=='servepool'].{name:name, count:count, priority:scaleSetPriority}" -o table
+   ```
+
+3. AKS를 중지한다. 제어 평면과 모든 노드를 내리고 클러스터 객체는 보존한다(최대 12개월). standalone Pod는 삭제된다.
+
+   ```bash
+   az aks stop --resource-group <리소스 그룹> --name <AKS 이름>
+   az aks show --resource-group <리소스 그룹> --name <AKS 이름> --query powerState.code -o tsv  # Stopped
+   ```
+
+4. APIM을 삭제하고 soft delete 상태에서 영구 삭제한다. 영구 삭제하지 않으면 48시간 동안 같은 이름으로 재배포할 수 없다.
+
+   ```bash
+   az apim delete --resource-group <리소스 그룹> --name <APIM 이름> --yes
+   az apim deletedservice purge --service-name <APIM 이름> --location <지역>
+   ```
+
+* 남는 비용: ACR Premium, Storage, Private Endpoint, Log Analytics 보존, 공용 IP 등. 중지 후 비용 관리에서 실제 일 비용을 확인한다.
+* 재개
+  * `az aks start`로 클러스터를 시작한다. 중지 후 15~30분 지나서 시작한다. API 서버 IP가 바뀔 수 있고, 노드 수는 autoscaler 범위가 아니라 실행 중인 작업에 맞춰 시작한다.
+  * 같은 매개변수로 `infra/main.bicep`을 다시 배포해 APIM을 만들고, [06](06-model-api.md)과 [07](07-developer-portal.md)의 게시 절차를 다시 실행한다.
+* 리전에 용량이 부족하면 중지한 클러스터를 다시 시작하지 못할 수 있다. 근거: [AKS 클러스터 중지와 시작](https://learn.microsoft.com/azure/aks/start-stop-cluster)
 
 ## 전체 환경 삭제
 

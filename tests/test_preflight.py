@@ -46,8 +46,12 @@ DEFAULTS = {
     "foundryDeploymentSkuName": "",
     "foundryDeploymentCapacity": 0,
     "privateServingCaThumbprint": "",
+    "gpuPriority": "Regular",
+    "operatorIpRanges": [],
     "tenantId": "[tenant().tenantId]",
 }
+SPOT = {"enableGpu": True, "gpuPriority": "Spot", "trainMaxCount": 2, "serveMaxCount": 2}
+OPERATOR_RANGES = ["20.30.40.50/32"]
 FOUNDRY = {
     "deployFoundryModel": True,
     "foundryModelName": "gpt-4o-mini",
@@ -184,7 +188,8 @@ def write_context(tmp_path, **overrides):
               "trainingIdentityClientId": "t", "servingIdentityClientId": "s", "tlsIdentityClientId": "l",
               "keyVaultName": "aifp-kv", "apimName": "aifp-apim", "apimGatewayUrl": "https://g",
               "apimPortalUrl": "https://p", "foundryEndpoint": "https://f", "privateServingHostname": HOST,
-              "privateServingIp": "10.40.3.250", "gpuEnabled": False, "foundryDeploymentName": None, **overrides}
+              "privateServingIp": "10.40.3.250", "gpuEnabled": False, "foundryDeploymentName": None, "gpuPriority": "Regular",
+              "trainMaxCount": 4, "serveMaxCount": 2, "operatorIpRanges": [], **overrides}
     path = tmp_path / "deployment.json"
     path.write_text(json.dumps({key: {"type": "string", "value": value} for key, value in values.items()}))
     return path
@@ -317,6 +322,20 @@ def test_vcpu_quota_counts_maximum_nodes_plus_upgrade_surge():
     assert code == 1
 
 
+@pytest.mark.parametrize("limit, status", [(96, "PASS"), (95, "FAIL")])
+def test_spot_gpu_pools_count_against_the_spot_vcpu_quota(limit, status):
+    runner = Fake(respond("az vm list-usage", value=[*USAGE, usage("lowPriorityCores", 0, limit)]),
+                  params=build_params(**SPOT))
+    _, rows, _, _ = run(runner=runner)
+    # trainpool 24 vCPU x 2 + servepool 24 vCPU x 2, no surge for GPU pools.
+    assert rows["quota.lowPriorityCores"][0] == status
+    assert "96" in rows["quota.lowPriorityCores"][1]
+    assert "does not guarantee Spot capacity" in rows["quota.lowPriorityCores"][1]
+    assert "quota.standardNCADSA100v4Family" not in rows
+    # Regular quota counts only the system and CPU pools: 4 x (3 + 1) + 8 x (3 + 1) = 48.
+    assert "needs 48 vCPU" in rows["quota.cores"][1]
+
+
 def test_unreadable_quota_is_unverified():
     _, rows, _, _ = run(runner=Fake(fail("az vm list-usage")))
     assert rows["quota.standardDDSv5Family"][0] == "UNVERIFIED"
@@ -431,6 +450,48 @@ def test_existing_platform_dns_zone_in_another_resource_group_is_unverified():
     _, rows, _, _ = run(runner=Fake(respond("az network private-dns zone list", value=zones)))
     assert rows["dns.zones"][0] == "UNVERIFIED"
     assert "rg-hub-dns" in rows["dns.zones"][1] and "rg-ai" not in rows["dns.zones"][1]
+
+
+def test_private_profile_has_no_operator_ranges():
+    _, rows, _, _ = run()
+    assert rows["network.operator"][0] == "N/A"
+
+
+@pytest.mark.parametrize("ranges", [["10.0.0.0/8"], ["20.30.40.50/31"], ["2001:4898::/32"], ["20.30.40.0/16"],
+                                    ["20.30.40.50"], ["not-an-ip"], ["0.0.0.0/0"]])
+def test_operator_ranges_must_be_public_ipv4_networks_with_a_prefix(ranges):
+    code, rows, _, _ = run(runner=Fake(params=build_params(operatorIpRanges=ranges)))
+    assert rows["network.operator"][0] == "FAIL"
+    assert ranges[0] in rows["network.operator"][1]
+    assert code == 1
+
+
+def test_public_operator_ranges_pass():
+    _, rows, _, _ = run(runner=Fake(params=build_params(operatorIpRanges=[*OPERATOR_RANGES, "20.31.0.0/16"])))
+    assert rows["network.operator"][0] == "PASS"
+
+
+OPERATOR_ADDRESSES = {"aifp-aks-1a2b.hcp.eastus2.azmk8s.io": ["20.40.1.1"], "aifpst.blob.core.windows.net": ["20.60.1.2"],
+                      "aifpacr.azurecr.io": ["20.40.1.3"], "aifp-kv.vault.azure.net": ["20.40.1.4"]}
+
+
+def test_operator_profile_reaches_the_restricted_public_endpoints(tmp_path):
+    runner = Fake((["az aks show", "--query fqdn"], 0, "aifp-aks-1a2b.hcp.eastus2.azmk8s.io\n"))
+    context = write_context(tmp_path, operatorIpRanges=OPERATOR_RANGES)
+    _, rows, _, connected = run(["--context", str(context)], runner=runner, addresses=OPERATOR_ADDRESSES)
+    for check in ("host.aks", "host.storage", "host.acr", "host.keyvault"):
+        assert rows[check][0] == "PASS", rows[check]
+        assert "operatorIpRanges" in rows[check][1]
+    assert ("20.40.1.1", 443) in connected
+    assert rows["dns.serving"][0] == "N/A"
+
+
+def test_operator_profile_still_fails_an_unreachable_endpoint(tmp_path):
+    runner = Fake((["az aks show", "--query fqdn"], 0, "aifp-aks-1a2b.hcp.eastus2.azmk8s.io\n"))
+    context = write_context(tmp_path, operatorIpRanges=OPERATOR_RANGES)
+    _, rows, _, _ = run(["--context", str(context)], runner=runner, addresses=OPERATOR_ADDRESSES,
+                        unreachable=("20.40.1.1",))
+    assert rows["host.aks"][0] == "FAIL"
 
 
 def test_management_host_checks_need_a_deployment_context():

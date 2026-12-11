@@ -13,6 +13,10 @@ param privateEndpointSubnetId string
 param blobPrivateDnsZoneId string
 param trainingPrincipalId string
 param servingPrincipalId string
+
+@description('Empty keeps public network access disabled. Otherwise only these CIDRs reach the public endpoint.')
+param allowedIpRanges array
+
 param tags object
 
 var blobDataContributorRoleId = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
@@ -36,7 +40,7 @@ resource storage 'Microsoft.Storage/storageAccounts@2025-01-01' = {
     isLocalUserEnabled: false
     isSftpEnabled: false
     minimumTlsVersion: 'TLS1_2'
-    publicNetworkAccess: 'Disabled'
+    publicNetworkAccess: empty(allowedIpRanges) ? 'Disabled' : 'Enabled'
     supportsHttpsTrafficOnly: true
     sasPolicy: {
       expirationAction: 'Log'
@@ -45,7 +49,13 @@ resource storage 'Microsoft.Storage/storageAccounts@2025-01-01' = {
     networkAcls: {
       defaultAction: 'Deny'
       bypass: 'None'
-      ipRules: []
+      // Storage IP rules reject /31 and /32 prefixes, so a single address is passed without its prefix.
+      ipRules: [
+        for range in allowedIpRanges: {
+          action: 'Allow'
+          value: endsWith(range, '/32') ? substring(range, 0, length(range) - 3) : range
+        }
+      ]
       virtualNetworkRules: []
     }
     encryption: {

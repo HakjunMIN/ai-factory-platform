@@ -8,12 +8,15 @@ import sys
 import uuid
 from pathlib import Path
 
-from scripts.lib.context import ConfigurationError, load_context
+from scripts.lib.context import ConfigurationError, DeploymentContext, load_context
 
 ROOT = Path(__file__).resolve().parents[1]
 GROUP_VARIABLE = "MODEL_DEVELOPER_GROUP_OBJECT_ID"
 # Key Vault object names: https://learn.microsoft.com/azure/key-vault/general/about-keys-secrets-certificates
 CERTIFICATE_NAME = re.compile(r"[0-9a-zA-Z-]{1,127}")
+# Kueue capacity of one Standard_NC24ads_A100_v4 training node: the GPU worker request in samples/training/rayjob.yaml.tmpl.
+TRAINING_NODE_CPU = 20
+TRAINING_NODE_MEMORY_GI = 180
 
 
 def developer_group() -> str:
@@ -24,6 +27,17 @@ def developer_group() -> str:
         raise ConfigurationError(f"{GROUP_VARIABLE} must be an Entra group object ID (GUID)") from error
 
 
+def quota_values(context: DeploymentContext) -> dict[str, str]:
+    """GPU queue and namespace quotas sized to the deployed node pool ceilings, one GPU per node."""
+    nodes = context.trainMaxCount
+    return {
+        "trainingGpuQuota": str(nodes),
+        "trainingGpuCpuQuota": str(nodes * TRAINING_NODE_CPU),
+        "trainingGpuMemoryQuota": f"{nodes * TRAINING_NODE_MEMORY_GI}Gi",
+        "servingGpuQuota": str(context.serveMaxCount),
+    }
+
+
 def render_values(outputs: Path) -> dict[str, str]:
     context = load_context(outputs)
     return {
@@ -31,6 +45,7 @@ def render_values(outputs: Path) -> dict[str, str]:
         "servingIdentityClientId": context.servingIdentityClientId,
         "tlsIdentityClientId": context.tlsIdentityClientId,
         "modelDeveloperGroupObjectId": developer_group(),
+        **quota_values(context),
     }
 
 

@@ -4,7 +4,7 @@
   scripts/validate.sh --live --context <outputs.json>    also the live Azure tests (pytest tests/live --run-live)
 
 The unit tests include template, manifest and APIM policy rendering. The Bicep step compiles infra/main.bicep and
-the example parameter file; unset parameter variables get placeholder values for the build only. Checkov scans the
+every parameter file; unset parameter variables get placeholder values for the build only. Checkov scans the
 compiled template offline; findings judged in docs/guides/01-prerequisites.md (infra/checkov-accepted.json) are
 accepted, any other finding fails. A missing tool is NOT RUN, never PASS, and skipped tests are listed on their own
 row. Live tests need deployed resources and approval; without --live they are NOT RUN.
@@ -34,7 +34,14 @@ PLACEHOLDERS = {
     "APIM_PUBLISHER_EMAIL": "platform@example.com",
     "AKS_ADMIN_GROUP_OBJECT_ID": "00000000-0000-0000-0000-000000000001",
     "MODEL_DEVELOPER_GROUP_OBJECT_ID": "00000000-0000-0000-0000-000000000002",
+    "OPERATOR_IP_RANGES": "203.0.113.10/32",
+    "FOUNDRY_DEPLOYMENT_NAME": "chat",
+    "FOUNDRY_MODEL_NAME": "gpt-4.1-mini",
+    "FOUNDRY_MODEL_VERSION": "2025-04-14",
+    "FOUNDRY_DEPLOYMENT_SKU": "GlobalStandard",
+    "FOUNDRY_DEPLOYMENT_CAPACITY": "10",
 }
+PARAMETER_FILES = ("infra/parameters/example.bicepparam", "infra/parameters/validation-spot.bicepparam")
 SUMMARY = re.compile(r"\d+ (passed|failed|skipped|errors?)\b.* in [\d.]+s")
 COUNT = re.compile(r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)\b")
 PYTEST = ["-q", "-p", "no:cacheprovider", "-rs"]
@@ -78,11 +85,11 @@ def bicep(runner: Runner, which, workdir: Path) -> tuple[Row, Path | None]:
     if built.returncode != 0:
         return ("bicep", "FAIL", f"infra/main.bicep: {tail(built)}"), None
     env = {**os.environ, **{name: os.environ.get(name) or value for name, value in PLACEHOLDERS.items()}}
-    params = runner(["az", "bicep", "build-params", "--file", "infra/parameters/example.bicepparam", "--stdout"],
-                    cwd=ROOT, env=env)
-    if params.returncode != 0:
-        return ("bicep", "FAIL", f"infra/parameters/example.bicepparam: {tail(params)}"), None
-    return ("bicep", "PASS", "infra/main.bicep, infra/parameters/example.bicepparam"), template
+    for parameter_file in PARAMETER_FILES:
+        params = runner(["az", "bicep", "build-params", "--file", parameter_file, "--stdout"], cwd=ROOT, env=env)
+        if params.returncode != 0:
+            return ("bicep", "FAIL", f"{parameter_file}: {tail(params)}"), None
+    return ("bicep", "PASS", ", ".join(("infra/main.bicep", *PARAMETER_FILES))), template
 
 
 def checkov(runner: Runner, which, template: Path | None, workdir: Path) -> Row:

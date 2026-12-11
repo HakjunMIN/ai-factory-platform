@@ -17,7 +17,7 @@ from tests.test_artifacts import FakeContainer
 from tests.test_bootstrap import FAKE
 from tests.test_context import outputs
 from tests.test_export_contract import training_manifest, write_model
-from tests.test_platform_manifests import admit, documents, kind, pod
+from tests.test_platform_manifests import SPOT_TOLERATION, admit, deployment, documents, kind, namespace_gpu_quota, pod
 from tests.test_training_contract import context
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,15 +82,15 @@ def test_serving_uses_only_serving_gpu_pool(tmp_path):
     assert group["rayStartParams"]["num-gpus"] == "1"
     spec = group["template"]["spec"]
     assert spec["nodeSelector"] == {"workload": "serving"}
-    assert spec["tolerations"] == [SERVING_TOLERATION]
+    assert spec["tolerations"] == [SERVING_TOLERATION, SPOT_TOLERATION]
     (worker,) = spec["containers"]
     assert worker["resources"]["requests"] == worker["resources"]["limits"]
     gpus = int(worker["resources"]["requests"]["nvidia.com/gpu"])
     assert gpus == 1
 
     # NewCluster upgrades run the old and the new cluster side by side until the new one is ready.
-    quotas = {doc["metadata"]["namespace"]: doc["spec"]["hard"] for doc in kind("policies/quotas.yaml", "ResourceQuota")}
-    assert 2 * gpus <= int(quotas["model-serving"]["requests.nvidia.com/gpu"])
+    # The smallest supported serving pool (serveMaxCount 2) must fit both clusters.
+    assert 2 * gpus <= namespace_gpu_quota(deployment(tmp_path, serveMaxCount=2))["model-serving"]
     assert service["spec"]["upgradeStrategy"] == {"type": "NewCluster"}
 
 

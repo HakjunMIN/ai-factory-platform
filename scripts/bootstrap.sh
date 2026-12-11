@@ -47,16 +47,17 @@ apply_rendered() {
 }
 
 # Kueue's webhook certificate can lag the controller readiness for a short time after install.
+# Usage: apply_queue apply_file|apply_rendered <manifest>
 apply_queue() {
   local attempt
   for attempt in 1 2 3 4 5 6; do
-    if apply_file "$1"; then
+    if "$1" "$2"; then
       return 0
     fi
     log "Kueue webhook not ready, retrying in 10s ($attempt/6)"
     sleep 10
   done
-  fail "could not apply ${1#"$ROOT"/}"
+  fail "could not apply ${2#"$ROOT"/}"
 }
 
 log "Connecting to $RESOURCE_GROUP/$AKS_NAME"
@@ -80,13 +81,13 @@ helm upgrade --install kueue "$KUEUE_CHART" --version "$KUEUE_VERSION" \
 
 apply_rendered "$ROOT/platform/policies/workload-service-accounts.yaml"
 apply_rendered "$ROOT/platform/policies/rbac.yaml"
-apply_file "$ROOT/platform/policies/quotas.yaml"
+apply_rendered "$ROOT/platform/policies/quotas.yaml"
 apply_file "$ROOT/platform/policies/network-policies.yaml"
 apply_file "$ROOT/platform/policies/admission.yaml"
 
-apply_queue "$ROOT/platform/queues/resource-flavors.yaml"
-apply_queue "$ROOT/platform/queues/cluster-queues.yaml"
-apply_queue "$ROOT/platform/queues/local-queues.yaml"
+apply_queue apply_file "$ROOT/platform/queues/resource-flavors.yaml"
+apply_queue apply_rendered "$ROOT/platform/queues/cluster-queues.yaml"
+apply_queue apply_file "$ROOT/platform/queues/local-queues.yaml"
 k wait clusterqueue/training --for=condition=Active --timeout=2m
 
 # The managed Prometheus add-on (Bicep azureMonitorProfile.metrics) installs these CRDs.

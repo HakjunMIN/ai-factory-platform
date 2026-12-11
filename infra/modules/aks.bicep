@@ -26,10 +26,35 @@ param systemVmSize string
 param cpuVmSize string
 param cpuMaxCount int
 
+@description('Free has no uptime SLA; use it only for short validation runs.')
+@allowed([
+  'Free'
+  'Standard'
+])
+param tier string
+
+@minValue(1)
+@maxValue(3)
+param systemMinCount int
+
+@description('Empty keeps the private API server. Otherwise the API server is public and limited to these CIDRs.')
+param authorizedIpRanges array
+
 param enableGpu bool
+
+@description('Spot pools cost less but can be evicted at any time. Priority is immutable per pool.')
+@allowed([
+  'Regular'
+  'Spot'
+])
+param gpuPriority string
+
 param trainVmSize string
 param trainMaxCount int
 param serveVmSize string
+
+@minValue(0)
+param serveMinCount int
 param serveMaxCount int
 
 param logAnalyticsWorkspaceId string
@@ -52,13 +77,25 @@ var gpuUpgrade = {
   maxUnavailable: '1'
 }
 
+var privateApiServer = {
+  enablePrivateCluster: true
+  enablePrivateClusterPublicFQDN: false
+  privateDNSZone: 'system'
+}
+
+// Authorized IP ranges can't be combined with a private cluster.
+var operatorApiServer = {
+  enablePrivateCluster: false
+  authorizedIPRanges: authorizedIpRanges
+}
+
 resource cluster 'Microsoft.ContainerService/managedClusters@2026-08-01' = {
   name: name
   location: location
   tags: tags
   sku: {
     name: 'Base'
-    tier: 'Standard'
+    tier: tier
   }
   identity: {
     type: 'UserAssigned'
@@ -79,11 +116,7 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-08-01' = {
       ]
       tenantID: tenantId
     }
-    apiServerAccessProfile: {
-      enablePrivateCluster: true
-      enablePrivateClusterPublicFQDN: false
-      privateDNSZone: 'system'
-    }
+    apiServerAccessProfile: empty(authorizedIpRanges) ? privateApiServer : operatorApiServer
     identityProfile: {
       kubeletidentity: {
         resourceId: kubelet.id
@@ -164,9 +197,9 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-08-01' = {
         osSKU: 'AzureLinux'
         vmSize: systemVmSize
         type: 'VirtualMachineScaleSets'
-        count: 2
+        count: systemMinCount
         enableAutoScaling: true
-        minCount: 2
+        minCount: systemMinCount
         maxCount: 3
         maxPods: 110
         nodeTaints: [
@@ -220,6 +253,10 @@ resource trainPool 'Microsoft.ContainerService/managedClusters/agentPools@2026-0
     osSKU: 'Ubuntu'
     vmSize: trainVmSize
     type: 'VirtualMachineScaleSets'
+    // Evicted Spot nodes are deleted so they never hold quota; -1 caps the price at the regular rate.
+    scaleSetPriority: gpuPriority
+    scaleSetEvictionPolicy: gpuPriority == 'Spot' ? 'Delete' : null
+    spotMaxPrice: gpuPriority == 'Spot' ? -1 : null
     count: 0
     enableAutoScaling: true
     minCount: 0
@@ -251,9 +288,12 @@ resource servePool 'Microsoft.ContainerService/managedClusters/agentPools@2026-0
     osSKU: 'Ubuntu'
     vmSize: serveVmSize
     type: 'VirtualMachineScaleSets'
-    count: 1
+    scaleSetPriority: gpuPriority
+    scaleSetEvictionPolicy: gpuPriority == 'Spot' ? 'Delete' : null
+    spotMaxPrice: gpuPriority == 'Spot' ? -1 : null
+    count: serveMinCount
     enableAutoScaling: true
-    minCount: 1
+    minCount: serveMinCount
     maxCount: serveMaxCount
     maxPods: 110
     osDiskSizeGB: 256

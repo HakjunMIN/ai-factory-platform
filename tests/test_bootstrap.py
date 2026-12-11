@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.test_context import outputs
 
@@ -14,7 +15,7 @@ FAKE = """#!/usr/bin/env bash
 line="$(basename "$0") $*"
 echo "$line" >> "$CALL_LOG"
 for arg in "$@"; do
-  if [ "$arg" = "-" ]; then cat >> "$CALL_LOG.stdin"; fi
+  if [ "$arg" = "-" ]; then { echo '---'; cat; } >> "$CALL_LOG.stdin"; fi
 done
 if [ -n "${FAIL_ON:-}" ] && [[ "$line" == *"$FAIL_ON"* ]]; then
   echo "simulated failure: $line" >&2
@@ -35,7 +36,11 @@ def harness(tmp_path):
     context.write_text(json.dumps(outputs()))
     log = tmp_path / "calls.log"
 
-    def run(**extra_env):
+    def run(context_values=None, **extra_env):
+        data = outputs()
+        for name, value in (context_values or {}).items():
+            data[name]["value"] = value
+        context.write_text(json.dumps(data))
         env = {
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -84,6 +89,24 @@ def test_bootstrap_applies_platform_in_order(harness):
     assert "11111111-1111-1111-1111-111111111111" in stdin
     assert "44444444-4444-4444-4444-444444444444" in stdin
     assert "$" not in stdin
+
+
+def test_bootstrap_renders_gpu_quotas_from_deployment_outputs(harness):
+    result, calls, stdin = harness(context_values={"trainMaxCount": 2, "serveMaxCount": 3})
+    assert result.returncode == 0, result.stderr
+    applied = [doc for doc in yaml.safe_load_all(stdin) if doc]
+    (queue,) = [doc for doc in applied if doc["kind"] == "ClusterQueue"]
+    flavors = {flavor["name"]: flavor for flavor in queue["spec"]["resourceGroups"][0]["flavors"]}
+    gpu = {item["name"]: item["nominalQuota"] for item in flavors["training-gpu"]["resources"]}
+    assert gpu["nvidia.com/gpu"] == "2"
+    quotas = {
+        doc["metadata"]["namespace"]: doc["spec"]["hard"]["requests.nvidia.com/gpu"]
+        for doc in applied
+        if doc["kind"] == "ResourceQuota"
+    }
+    assert quotas == {"model-training": "2", "model-serving": "3"}
+    applied_files = [call for call in calls if call.startswith("kubectl apply -f /")]
+    assert not any("quotas.yaml" in call or "cluster-queues.yaml" in call for call in applied_files)
 
 
 def test_bootstrap_stops_when_operator_install_fails(harness):

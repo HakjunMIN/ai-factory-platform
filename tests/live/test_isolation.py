@@ -8,6 +8,11 @@ network probe needs the opposite position: run it from a host outside the VNet w
 management host it is skipped as not executed, because private DNS answers there. Nothing here uses a GPU: the
 placement checks are server-side dry runs, and the over-quota RayJob asks for more GPUs than the queue has, so
 Kueue never admits it. That RayJob is deleted afterwards.
+
+With operatorIpRanges (the validation profile) run everything from a host inside those ranges. The settings check
+then expects the AKS API, Storage, ACR and Key Vault public endpoints to be enabled but denied by default except for
+exactly those ranges, while Foundry stays closed. The public probe still checks Foundry and the serving hostname; it
+cannot show the IP rules rejecting others from an allowed address, so the settings check carries that part.
 """
 
 import ipaddress
@@ -86,6 +91,72 @@ def suffix():
 # --- public network ---
 
 
+def networks(rules, key="ipAddressOrRange"):
+    """IP rules as sorted CIDR strings; Storage drops /32 and Key Vault may add it, so both forms compare equal."""
+    return tuple(sorted(str(ipaddress.ip_network(rule.get(key) or rule["value"])) for rule in rules or ()))
+
+
+def backend_settings(storage, vault, registry, foundry, aks):
+    """The network and authentication settings from `az ... show` output that decide who reaches each backend."""
+    storage_rules, registry_rules = storage["networkRuleSet"], registry["networkRuleSet"]
+    acls = vault["properties"]["networkAcls"]
+    access = aks["apiServerAccessProfile"]
+    return {
+        "storage.publicNetworkAccess": storage["publicNetworkAccess"],
+        "storage.defaultAction": storage_rules["defaultAction"],
+        "storage.bypass": storage_rules["bypass"],
+        "storage.ipRules": networks(storage_rules.get("ipRules")),
+        "storage.allowSharedKeyAccess": storage["allowSharedKeyAccess"],
+        "storage.allowBlobPublicAccess": storage["allowBlobPublicAccess"],
+        "keyVault.publicNetworkAccess": vault["properties"]["publicNetworkAccess"],
+        "keyVault.defaultAction": acls["defaultAction"],
+        "keyVault.bypass": acls["bypass"],
+        "keyVault.ipRules": networks(acls.get("ipRules"), "value"),
+        "acr.publicNetworkAccess": registry["publicNetworkAccess"],
+        "acr.defaultAction": registry_rules["defaultAction"],
+        "acr.ipRules": networks(registry_rules.get("ipRules")),
+        "acr.exportPolicy": registry["policies"]["exportPolicy"]["status"],
+        "acr.adminUserEnabled": registry["adminUserEnabled"],
+        "foundry.publicNetworkAccess": foundry["properties"]["publicNetworkAccess"],
+        "foundry.disableLocalAuth": foundry["properties"]["disableLocalAuth"],
+        "aks.enablePrivateCluster": access["enablePrivateCluster"],
+        "aks.enablePrivateClusterPublicFqdn": access.get("enablePrivateClusterPublicFqdn") is True,
+        "aks.authorizedIpRanges": tuple(sorted(str(ipaddress.ip_network(item))
+                                               for item in access.get("authorizedIpRanges") or ())),
+        "aks.disableLocalAccounts": aks["disableLocalAccounts"],
+    }
+
+
+def expected_backend_settings(context):
+    """Private profile: every backend closed to the internet. Operator profile: only operatorIpRanges get in."""
+    ranges = tuple(sorted(str(ipaddress.ip_network(item)) for item in context.operatorIpRanges))
+    access = "Enabled" if ranges else "Disabled"
+    return {
+        "storage.publicNetworkAccess": access,
+        "storage.defaultAction": "Deny",
+        "storage.bypass": "None",
+        "storage.ipRules": ranges,
+        "storage.allowSharedKeyAccess": False,
+        "storage.allowBlobPublicAccess": False,
+        "keyVault.publicNetworkAccess": access,
+        "keyVault.defaultAction": "Deny",
+        "keyVault.bypass": "None",
+        "keyVault.ipRules": ranges,
+        "acr.publicNetworkAccess": access,
+        "acr.defaultAction": "Deny",
+        "acr.ipRules": ranges,
+        # ACR can disable export only while public network access is disabled.
+        "acr.exportPolicy": "enabled" if ranges else "disabled",
+        "acr.adminUserEnabled": False,
+        "foundry.publicNetworkAccess": "Disabled",
+        "foundry.disableLocalAuth": True,
+        "aks.enablePrivateCluster": not ranges,
+        "aks.enablePrivateClusterPublicFqdn": False,
+        "aks.authorizedIpRanges": ranges,
+        "aks.disableLocalAccounts": True,
+    }
+
+
 def test_backend_settings_turn_off_public_access(live_context):
     group = live_context.resourceGroup
     storage = az("storage", "account", "show", "-g", group, "-n", live_context.storageAccountName)
@@ -98,32 +169,7 @@ def test_backend_settings_turn_off_public_access(live_context):
         if account["properties"].get("customSubDomainName") == subdomain
     ]
     aks = az("aks", "show", "-g", group, "-n", live_context.aksName)
-    found = {
-        "storage.publicNetworkAccess": storage["publicNetworkAccess"],
-        "storage.allowSharedKeyAccess": storage["allowSharedKeyAccess"],
-        "storage.allowBlobPublicAccess": storage["allowBlobPublicAccess"],
-        "keyVault.publicNetworkAccess": vault["properties"]["publicNetworkAccess"],
-        "acr.publicNetworkAccess": registry["publicNetworkAccess"],
-        "acr.adminUserEnabled": registry["adminUserEnabled"],
-        "foundry.publicNetworkAccess": foundry["properties"]["publicNetworkAccess"],
-        "foundry.disableLocalAuth": foundry["properties"]["disableLocalAuth"],
-        "aks.enablePrivateCluster": aks["apiServerAccessProfile"]["enablePrivateCluster"],
-        "aks.enablePrivateClusterPublicFqdn": aks["apiServerAccessProfile"]["enablePrivateClusterPublicFqdn"],
-        "aks.disableLocalAccounts": aks["disableLocalAccounts"],
-    }
-    assert found == {
-        "storage.publicNetworkAccess": "Disabled",
-        "storage.allowSharedKeyAccess": False,
-        "storage.allowBlobPublicAccess": False,
-        "keyVault.publicNetworkAccess": "Disabled",
-        "acr.publicNetworkAccess": "Disabled",
-        "acr.adminUserEnabled": False,
-        "foundry.publicNetworkAccess": "Disabled",
-        "foundry.disableLocalAuth": True,
-        "aks.enablePrivateCluster": True,
-        "aks.enablePrivateClusterPublicFqdn": False,
-        "aks.disableLocalAccounts": True,
-    }
+    assert backend_settings(storage, vault, registry, foundry, aks) == expected_backend_settings(live_context)
 
 
 def addresses(host):
@@ -146,33 +192,38 @@ def probe(url, resource=None):
             return error.code, error.headers, error.read()
 
 
+def public_probe_expectation(context):
+    """Rejections by network rule, not by missing RBAC (AuthorizationPermissionMismatch) or missing auth (401).
+
+    With operatorIpRanges this host is meant to be inside those ranges, so Storage, Key Vault and ACR admit it and
+    only Foundry and the serving hostname are probed; expected_backend_settings pins the IP rules instead.
+    """
+    expected = {"foundry": 403, "servingHostnamePublic": False}
+    if not context.operatorIpRanges:
+        expected = {"storage": (403, "AuthorizationFailure"), "keyVault": (403, "ForbiddenByConnection"),
+                    "acr": 403, **expected}
+    return expected
+
+
 def test_public_network_cannot_reach_data_or_serving_backends(live_context):
     storage_host = f"{live_context.storageAccountName}.blob.core.windows.net"
     if any(address.is_private for address in addresses(storage_host)):
         pytest.skip("not executed: this host resolves private endpoints; run -k public_network outside the VNet")
 
-    status, headers, _ = probe(f"https://{storage_host}/?comp=list", "https://storage.azure.com/")
-    storage = (status, headers.get("x-ms-error-code"))
-    status, _, body = probe(f"https://{live_context.keyVaultName}.vault.azure.net/secrets?api-version=7.4",
-                            "https://vault.azure.net")
-    vault = (status, json.loads(body or b"{}").get("error", {}).get("innererror", {}).get("code"))
-    registry, _, _ = probe(f"https://{live_context.acrLoginServer}/v2/")
-    foundry, _, _ = probe(f"{live_context.foundryEndpoint.rstrip('/')}/models", "https://cognitiveservices.azure.com")
+    expected = public_probe_expectation(live_context)
+    found = {}
+    if "storage" in expected:
+        status, headers, _ = probe(f"https://{storage_host}/?comp=list", "https://storage.azure.com/")
+        found["storage"] = (status, headers.get("x-ms-error-code"))
+        status, _, body = probe(f"https://{live_context.keyVaultName}.vault.azure.net/secrets?api-version=7.4",
+                                "https://vault.azure.net")
+        found["keyVault"] = (status, json.loads(body or b"{}").get("error", {}).get("innererror", {}).get("code"))
+        found["acr"], _, _ = probe(f"https://{live_context.acrLoginServer}/v2/")
+    found["foundry"], _, _ = probe(f"{live_context.foundryEndpoint.rstrip('/')}/models",
+                                   "https://cognitiveservices.azure.com")
     serving = addresses(live_context.privateServingHostname)
-    # Rejections by network rule, not by missing RBAC (AuthorizationPermissionMismatch) or missing auth (401).
-    assert {
-        "storage": storage,
-        "keyVault": vault,
-        "acr": registry,
-        "foundry": foundry,
-        "servingHostnamePublic": any(not address.is_private for address in serving),
-    } == {
-        "storage": (403, "AuthorizationFailure"),
-        "keyVault": (403, "ForbiddenByConnection"),
-        "acr": 403,
-        "foundry": 403,
-        "servingHostnamePublic": False,
-    }
+    found["servingHostnamePublic"] = any(not address.is_private for address in serving)
+    assert found == expected
 
 
 def test_only_the_serving_gateway_has_a_load_balancer_address_and_it_is_private(cluster):

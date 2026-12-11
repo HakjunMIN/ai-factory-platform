@@ -1,5 +1,5 @@
-# GPU ceilings assume one GPU per node. Keep in sync with trainMaxCount and serveMaxCount in infra/main.bicep
-# and with the training-gpu quota in platform/queues/cluster-queues.yaml.
+# GPU ceilings assume one GPU per node. scripts/bootstrap.sh renders them from the trainMaxCount and serveMaxCount
+# deployment outputs, the same values as the training-gpu quota in platform/queues/cluster-queues.yaml.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -7,7 +7,7 @@ metadata:
   namespace: model-training
 spec:
   hard:
-    requests.nvidia.com/gpu: "4"
+    requests.nvidia.com/gpu: ${trainingGpuQuota}
 ---
 apiVersion: v1
 kind: ResourceQuota
@@ -16,7 +16,7 @@ metadata:
   namespace: model-serving
 spec:
   hard:
-    requests.nvidia.com/gpu: "2"
+    requests.nvidia.com/gpu: ${servingGpuQuota}
 ---
 apiVersion: v1
 kind: LimitRange

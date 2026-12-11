@@ -7,6 +7,9 @@ param vaultPrivateDnsZoneId string
 @description('Principal ID of the gateway TLS identity that syncs the serving certificate.')
 param tlsPrincipalId string
 
+@description('Empty keeps public network access disabled. Otherwise only these CIDRs reach the public endpoint.')
+param allowedIpRanges array
+
 param tags object
 
 var secretsUserRoleId = '4633458b-17de-408a-b874-0445c86b69e6'
@@ -29,11 +32,15 @@ resource vault 'Microsoft.KeyVault/vaults@2024-11-01' = {
     enabledForDeployment: false
     enabledForDiskEncryption: false
     enabledForTemplateDeployment: false
-    publicNetworkAccess: 'Disabled'
+    publicNetworkAccess: empty(allowedIpRanges) ? 'Disabled' : 'Enabled'
     networkAcls: {
       defaultAction: 'Deny'
       bypass: 'None'
-      ipRules: []
+      ipRules: [
+        for range in allowedIpRanges: {
+          value: range
+        }
+      ]
       virtualNetworkRules: []
     }
   }

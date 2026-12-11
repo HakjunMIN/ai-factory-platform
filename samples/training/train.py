@@ -5,7 +5,7 @@ Ray head, the only pod with the training workload identity:
 
 1. download and verify the pinned dataset revision from the ``datasets`` container
 2. copy it to every GPU node through the Ray object store and verify each copy
-3. run ``llamafactory-cli train`` in Ray mode (4 TorchTrainer workers with 1 GPU each)
+3. run ``llamafactory-cli train`` in Ray mode (``--workers`` TorchTrainer workers with 1 GPU each)
 4. collect the adapter from the node that holds it and publish it with a manifest to ``artifacts``
 
 Any failure exits non-zero, so the RayJob ends FAILED and no manifest is published.
@@ -13,6 +13,7 @@ Any failure exits non-zero, so the RayJob ends FAILED and no manifest is publish
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import os
 import re
@@ -39,7 +40,6 @@ from samples.common.runtime import container_client, required_env, wait_for_gpu_
 BASE_MODEL_ID = "Qwen/Qwen2.5-7B-Instruct"
 BASE_MODEL_REVISION = "a09a35458c702b33eeacc393d103063234e8bc28"
 DATASET = "viggo"
-NUM_WORKERS = 4
 RAY_RUN_NAME = "lora_sft_ray"
 WORK_DIR = Path("/tmp/ai-platform")
 DATA_DIR = WORK_DIR / "data"
@@ -55,7 +55,21 @@ def log(message: str) -> None:
     print(f"[train] {message}", flush=True)
 
 
-def training_config() -> dict[str, Any]:
+def positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return value
+
+
+def parse_workers(argv: list[str] | None = None) -> int:
+    """Ray Train worker count; the RayJob passes its GPU worker replicas (one GPU each)."""
+    parser = argparse.ArgumentParser(description="Distributed LoRA SFT on the Ray GPU workers")
+    parser.add_argument("--workers", type=positive_int, required=True, help="GPU worker replicas of the RayJob")
+    return parser.parse_args(argv).workers
+
+
+def training_config(workers: int) -> dict[str, Any]:
     """LLaMA-Factory arguments of the AKS sample with the model pinned, remote code disabled and no reporters."""
     return {
         "model_name_or_path": BASE_MODEL_ID,
@@ -84,7 +98,7 @@ def training_config() -> dict[str, Any]:
         "report_to": "none",
         "ray_run_name": RAY_RUN_NAME,
         "ray_storage_path": str(SAVES_DIR),
-        "ray_num_workers": NUM_WORKERS,
+        "ray_num_workers": workers,
         "resources_per_worker": {"GPU": 1},
         "placement_strategy": "PACK",
         "per_device_train_batch_size": 1,
@@ -160,10 +174,11 @@ def on_each_node(nodes: list[str], function: Callable[..., Any], *args: Any) -> 
     return dict(zip(nodes, ray.get(refs, timeout=REMOTE_TIMEOUT_SECONDS)))
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    workers = parse_workers(argv)
     run_id = required_env("RUN_ID")
     prefix = f"training/{run_id}"
-    config = training_config()
+    config = training_config(workers)
     run = check_training_run(
         {
             "runId": run_id,
@@ -187,7 +202,7 @@ def main() -> int:
     import ray
 
     ray.init()
-    nodes = wait_for_gpu_nodes(NUM_WORKERS, NODE_WAIT_SECONDS, log)
+    nodes = wait_for_gpu_nodes(workers, NODE_WAIT_SECONDS, log)
     contents = {path.relative_to(DATA_DIR).as_posix(): path.read_bytes() for path in DATA_DIR.rglob("*") if path.is_file()}
     expected = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}
     copies = on_each_node(nodes, write_files, str(DATA_DIR), contents)
@@ -199,10 +214,10 @@ def main() -> int:
 
     config_path = WORK_DIR / f"{RAY_RUN_NAME}.yaml"
     config_path.write_text(yaml.safe_dump(config, sort_keys=False))
-    log(f"Starting llamafactory-cli train with {NUM_WORKERS} Ray Train workers")
+    log(f"Starting llamafactory-cli train with {workers} Ray Train workers")
     subprocess.run(["llamafactory-cli", "train", str(config_path)], env={**os.environ, "USE_RAY": "1"}, check=True)
 
-    nodes = wait_for_gpu_nodes(NUM_WORKERS, NODE_WAIT_SECONDS, log)
+    nodes = wait_for_gpu_nodes(workers, NODE_WAIT_SECONDS, log)
     found = [
         result
         for result in on_each_node(nodes, read_adapter, str(SAVES_DIR / RAY_RUN_NAME), str(OUTPUT_DIR)).values()

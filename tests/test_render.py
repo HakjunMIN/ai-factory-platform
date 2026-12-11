@@ -29,3 +29,14 @@ def test_multiline_value_cannot_inject_yaml_fields():
 def test_multi_document_rendering():
     result = render_manifest("name: ${NAME}\n---\nname: ${NAME}-second\n", {"NAME": "job"})
     assert list(yaml.safe_load_all(result)) == [{"name": "job"}, {"name": "job-second"}]
+
+
+def test_whole_placeholder_with_int_value_renders_an_int():
+    rendered = render_manifest("replicas: ${WORKERS}\nentrypoint: run --workers ${WORKERS}\n", {"WORKERS": 2})
+    assert yaml.safe_load(rendered) == {"replicas": 2, "entrypoint": "run --workers 2"}
+
+
+@pytest.mark.parametrize("value", [True, 1.5, None, ["2"]])
+def test_render_rejects_values_that_are_not_strings_or_ints(value):
+    with pytest.raises(ConfigurationError, match="strings or integers"):
+        render_manifest("replicas: ${WORKERS}\n", {"WORKERS": value})

@@ -11,12 +11,12 @@ import yaml
 from samples.common.artifacts import ArtifactError, write_training_manifest
 from samples.training.prepare_data import prepare_dataset
 from samples.training.submit_values import job_values
-from samples.training.train import select_checkpoint
+from samples.training.train import parse_workers, select_checkpoint, training_config
 from scripts.lib.context import ConfigurationError, load_context
 from scripts.render import render_manifest
 from tests.test_bootstrap import FAKE
 from tests.test_context import outputs
-from tests.test_platform_manifests import admit, kind, pod
+from tests.test_platform_manifests import SPOT_TOLERATION, admit, deployment, pod, queue_quota
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "samples/training/rayjob.yaml.tmpl"
@@ -135,25 +135,25 @@ def gibibytes(value):
     return int(text[:-2]) if text.endswith("Gi") else int(text[:-2]) / 1024
 
 
-def test_four_worker_request_matches_queue_resources(tmp_path):
-    job = rendered_job(tmp_path)
+@pytest.mark.parametrize("train_nodes", [4, 2, 1])
+def test_worker_count_follows_training_pool_and_fits_queue_resources(tmp_path, train_nodes):
+    context = deployment(tmp_path, trainMaxCount=train_nodes)
+    values = job_values(context, IMAGE, DATASET_REVISION, RUN_ID)
+    (job,) = yaml.safe_load_all(render_manifest(TEMPLATE.read_text(), values))
     (group,) = job["spec"]["rayClusterSpec"]["workerGroupSpecs"]
     replicas = group["replicas"]
-    assert replicas == 4
+    assert replicas == train_nodes
     assert group["minReplicas"] == group["maxReplicas"] == replicas
+    assert job["spec"]["entrypoint"] == f"python3 -m samples.training.train --workers {train_nodes}"
     (worker,) = group["template"]["spec"]["containers"]
     gpu_request = int(worker["resources"]["requests"]["nvidia.com/gpu"])
     assert gpu_request == 1
     assert worker["resources"]["limits"]["nvidia.com/gpu"] == worker["resources"]["requests"]["nvidia.com/gpu"]
     assert group["rayStartParams"]["num-gpus"] == "1"
 
-    (queue,) = kind("queues/cluster-queues.yaml", "ClusterQueue")
-    quota = {
-        flavor["name"]: {item["name"]: item["nominalQuota"] for item in flavor["resources"]}
-        for flavor in queue["spec"]["resourceGroups"][0]["flavors"]
-    }
+    quota = queue_quota(context)
     gpu = quota["training-gpu"]
-    assert replicas * gpu_request <= gpu["nvidia.com/gpu"]
+    assert replicas * gpu_request <= int(gpu["nvidia.com/gpu"])
     assert replicas * cpu_millis(worker["resources"]["requests"]["cpu"]) <= cpu_millis(gpu["cpu"])
     assert replicas * gibibytes(worker["resources"]["requests"]["memory"]) <= gibibytes(gpu["memory"])
 
@@ -164,6 +164,19 @@ def test_four_worker_request_matches_queue_resources(tmp_path):
     assert all("nvidia.com/gpu" not in item for item in requests)
 
 
+def test_training_config_uses_the_requested_worker_count():
+    assert parse_workers(["--workers", "2"]) == 2
+    config = training_config(2)
+    assert config["ray_num_workers"] == 2
+    assert config["resources_per_worker"] == {"GPU": 1}
+
+
+@pytest.mark.parametrize("argv", [[], ["--workers", "0"], ["--workers", "-1"], ["--workers", "two"]])
+def test_training_requires_a_positive_worker_count(argv):
+    with pytest.raises(SystemExit):
+        parse_workers(argv)
+
+
 def test_training_job_cannot_target_serving_pool(tmp_path):
     job = rendered_job(tmp_path)
     assert admit("rayjobs", job, "model-training")
@@ -172,7 +185,8 @@ def test_training_job_cannot_target_serving_pool(tmp_path):
     assert placement["submitter"]["nodeSelector"] == {"workload": "cpu"}
     assert placement["gpu-workers"]["nodeSelector"] == {"workload": "training"}
     assert placement["gpu-workers"]["tolerations"] == [
-        {"key": "workload", "operator": "Equal", "value": "training", "effect": "NoSchedule"}
+        {"key": "workload", "operator": "Equal", "value": "training", "effect": "NoSchedule"},
+        SPOT_TOLERATION,
     ]
     assert "serving" not in json.dumps(placement)
     for spec in placement.values():

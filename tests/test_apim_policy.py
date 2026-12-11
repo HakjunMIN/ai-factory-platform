@@ -352,6 +352,10 @@ def outputs(gpu_enabled=True, foundry_deployment="gpt-4o-mini-prod"):
         **{name: {"type": "String", "value": value} for name, value in strings.items()},
         "gpuEnabled": {"type": "Bool", "value": gpu_enabled},
         "foundryDeploymentName": {"type": "String", "value": foundry_deployment},
+        "gpuPriority": {"type": "String", "value": "Regular"},
+        "trainMaxCount": {"type": "Int", "value": 4},
+        "serveMaxCount": {"type": "Int", "value": 2},
+        "operatorIpRanges": {"type": "Array", "value": []},
     }
 
 

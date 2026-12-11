@@ -7,11 +7,16 @@ import pytest
 import yaml
 from celpy import celtypes
 
-from tests.test_infra_contract import compiled
+from scripts.bootstrap_values import quota_values
+from scripts.lib.context import load_context
+from scripts.render import render_manifest
+from tests.test_context import outputs
 
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platform"
 VERSIONS = json.loads((ROOT / "config/versions.json").read_text())
+# AKS adds this taint to every Spot node pool; tolerating it has no effect on regular pools.
+SPOT_TOLERATION = {"key": "kubernetes.azure.com/scalesetpriority", "operator": "Equal", "value": "spot", "effect": "NoSchedule"}
 
 
 def documents(relative):
@@ -26,35 +31,57 @@ def quantity(value):
     return int(str(value).removesuffix("Gi"))
 
 
-def bicep_default(name):
-    return compiled()["parameters"][name]["defaultValue"]
+def deployment(tmp_path, **values):
+    data = outputs()
+    for name, value in values.items():
+        data[name]["value"] = value
+    path = tmp_path / "outputs.json"
+    path.write_text(json.dumps(data))
+    return load_context(path)
 
 
-def test_training_flavor_excludes_serving_pool():
+def rendered_kind(relative, name, context):
+    rendered = render_manifest((PLATFORM / relative).read_text(), quota_values(context))
+    return [doc for doc in yaml.safe_load_all(rendered) if doc and doc["kind"] == name]
+
+
+def queue_quota(context):
+    (queue,) = rendered_kind("queues/cluster-queues.yaml", "ClusterQueue", context)
+    return {
+        flavor["name"]: {item["name"]: item["nominalQuota"] for item in flavor["resources"]}
+        for flavor in queue["spec"]["resourceGroups"][0]["flavors"]
+    }
+
+
+def namespace_gpu_quota(context):
+    return {
+        doc["metadata"]["namespace"]: int(doc["spec"]["hard"]["requests.nvidia.com/gpu"])
+        for doc in rendered_kind("policies/quotas.yaml", "ResourceQuota", context)
+    }
+
+
+def test_training_flavor_excludes_serving_pool(tmp_path):
     flavors = {doc["metadata"]["name"]: doc["spec"] for doc in kind("queues/resource-flavors.yaml", "ResourceFlavor")}
     assert flavors["training-cpu"]["nodeLabels"] == {"workload": "cpu"}
     assert flavors["training-gpu"]["nodeLabels"] == {"workload": "training"}
     assert flavors["training-gpu"]["tolerations"] == [
-        {"key": "workload", "operator": "Equal", "value": "training", "effect": "NoSchedule"}
+        {"key": "workload", "operator": "Equal", "value": "training", "effect": "NoSchedule"},
+        SPOT_TOLERATION,
     ]
     serialized = json.dumps(flavors)
     assert "serving" not in serialized
 
-    (queue,) = kind("queues/cluster-queues.yaml", "ClusterQueue")
+    (queue,) = rendered_kind("queues/cluster-queues.yaml", "ClusterQueue", deployment(tmp_path))
     assert queue["apiVersion"] == "kueue.x-k8s.io/v1beta2"
     assert "cohortName" not in queue["spec"]
     (group,) = queue["spec"]["resourceGroups"]
     assert [flavor["name"] for flavor in group["flavors"]] == ["training-cpu", "training-gpu"]
-    quotas = {
-        flavor["name"]: {item["name"]: item["nominalQuota"] for item in flavor["resources"]}
-        for flavor in group["flavors"]
-    }
-    assert quotas["training-cpu"]["nvidia.com/gpu"] == 0
+    assert queue_quota(deployment(tmp_path))["training-cpu"]["nvidia.com/gpu"] == 0
     assert all("borrowingLimit" not in item for flavor in group["flavors"] for item in flavor["resources"])
 
 
-def test_serving_namespace_is_not_queued():
-    (queue,) = kind("queues/cluster-queues.yaml", "ClusterQueue")
+def test_serving_namespace_is_not_queued(tmp_path):
+    (queue,) = rendered_kind("queues/cluster-queues.yaml", "ClusterQueue", deployment(tmp_path))
     assert queue["spec"]["namespaceSelector"] == {
         "matchLabels": {"kubernetes.io/metadata.name": "model-training"}
     }
@@ -93,16 +120,11 @@ def test_operators_use_pinned_images_and_namespaced_scope():
     assert kuberay["watchNamespace"] == ["model-training", "model-serving"]
 
 
-def test_gpu_quotas_match_node_pool_ceilings():
-    (queue,) = kind("queues/cluster-queues.yaml", "ClusterQueue")
-    gpu_flavor = next(item for item in queue["spec"]["resourceGroups"][0]["flavors"] if item["name"] == "training-gpu")
-    gpu_quota = {item["name"]: item["nominalQuota"] for item in gpu_flavor["resources"]}
-    train_nodes = bicep_default("trainMaxCount")
-    assert gpu_quota["nvidia.com/gpu"] == train_nodes
-
-    quotas = {doc["metadata"]["namespace"]: doc["spec"]["hard"] for doc in kind("policies/quotas.yaml", "ResourceQuota")}
-    assert int(quotas["model-training"]["requests.nvidia.com/gpu"]) == train_nodes
-    assert int(quotas["model-serving"]["requests.nvidia.com/gpu"]) == bicep_default("serveMaxCount")
+@pytest.mark.parametrize("train_nodes, serve_nodes", [(4, 2), (2, 2), (1, 3)])
+def test_gpu_quotas_follow_the_deployed_node_pool_ceilings(tmp_path, train_nodes, serve_nodes):
+    context = deployment(tmp_path, trainMaxCount=train_nodes, serveMaxCount=serve_nodes)
+    assert int(queue_quota(context)["training-gpu"]["nvidia.com/gpu"]) == train_nodes
+    assert namespace_gpu_quota(context) == {"model-training": train_nodes, "model-serving": serve_nodes}
 
 
 def test_developer_role_cannot_bypass_queue():
