@@ -1,0 +1,322 @@
+param location string
+param name string
+param tags object
+param tenantId string
+
+@description('Empty selects the AKS default version. ValidatingAdmissionPolicy requires 1.30 or later.')
+param kubernetesVersion string
+
+param controlPlaneIdentityId string
+
+@description('Pre-created kubelet identity: {id, clientId, principalId}.')
+param kubelet object
+
+param subnetId string
+param podCidr string
+param serviceCidr string
+param dnsServiceIp string
+
+param adminGroupObjectId string
+param modelDeveloperGroupObjectId string
+
+param availabilityZones array
+param gpuAvailabilityZones array
+
+param systemVmSize string
+param cpuVmSize string
+param cpuMaxCount int
+
+param enableGpu bool
+param trainVmSize string
+param trainMaxCount int
+param serveVmSize string
+param serveMaxCount int
+
+param logAnalyticsWorkspaceId string
+param prometheusRuleId string
+param containerInsightsRuleId string
+
+var clusterUserRoleId = '4abbcc35-e782-43d8-92c5-2d3f1bd2253f'
+
+// AKS installs and upgrades the NVIDIA driver, device plugin and DCGM exporter. Both settings are immutable per pool.
+var managedGpu = {
+  driver: 'Install'
+  nvidia: {
+    managementMode: 'Managed'
+  }
+}
+
+// GPU pools replace nodes one at a time instead of surging, so upgrades never need extra GPU quota.
+var gpuUpgrade = {
+  maxSurge: '0'
+  maxUnavailable: '1'
+}
+
+resource cluster 'Microsoft.ContainerService/managedClusters@2026-08-01' = {
+  name: name
+  location: location
+  tags: tags
+  sku: {
+    name: 'Base'
+    tier: 'Standard'
+  }
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${controlPlaneIdentityId}': {}
+    }
+  }
+  properties: {
+    kubernetesVersion: empty(kubernetesVersion) ? null : kubernetesVersion
+    dnsPrefix: name
+    enableRBAC: true
+    disableLocalAccounts: true
+    aadProfile: {
+      managed: true
+      enableAzureRBAC: true
+      adminGroupObjectIDs: [
+        adminGroupObjectId
+      ]
+      tenantID: tenantId
+    }
+    apiServerAccessProfile: {
+      enablePrivateCluster: true
+      enablePrivateClusterPublicFQDN: false
+      privateDNSZone: 'system'
+    }
+    identityProfile: {
+      kubeletidentity: {
+        resourceId: kubelet.id
+        clientId: kubelet.clientId
+        objectId: kubelet.principalId
+      }
+    }
+    oidcIssuerProfile: {
+      enabled: true
+    }
+    securityProfile: {
+      workloadIdentity: {
+        enabled: true
+      }
+    }
+    autoUpgradeProfile: {
+      upgradeChannel: 'patch'
+      nodeOSUpgradeChannel: 'NodeImage'
+    }
+    networkProfile: {
+      networkPlugin: 'azure'
+      networkPluginMode: 'overlay'
+      networkDataplane: 'cilium'
+      networkPolicy: 'cilium'
+      podCidr: podCidr
+      serviceCidr: serviceCidr
+      dnsServiceIP: dnsServiceIp
+      loadBalancerSku: 'standard'
+      outboundType: 'loadBalancer'
+    }
+    // Container Insights through azureMonitorProfile, as in the current AKS templates; no legacy omsagent add-on.
+    azureMonitorProfile: {
+      metrics: {
+        enabled: true
+        kubeStateMetrics: {
+          metricLabelsAllowlist: ''
+          metricAnnotationsAllowList: ''
+        }
+      }
+      containerInsights: {
+        enabled: true
+        logAnalyticsWorkspaceResourceId: logAnalyticsWorkspaceId
+      }
+    }
+    addonProfiles: {
+      azureKeyvaultSecretsProvider: {
+        enabled: true
+        config: {
+          enableSecretRotation: 'true'
+        }
+      }
+      azurepolicy: {
+        enabled: true
+      }
+    }
+    ingressProfile: {
+      gatewayAPI: {
+        installation: 'Standard'
+      }
+      webAppRouting: {
+        enabled: true
+        // Without this the add-on also creates a default NGINX ingress controller behind a public load balancer.
+        nginx: {
+          defaultIngressControllerType: 'None'
+        }
+        gatewayAPIImplementations: {
+          appRoutingIstio: {
+            mode: 'Enabled'
+          }
+        }
+      }
+    }
+    agentPoolProfiles: [
+      {
+        name: 'systempool'
+        mode: 'System'
+        osType: 'Linux'
+        osSKU: 'AzureLinux'
+        vmSize: systemVmSize
+        type: 'VirtualMachineScaleSets'
+        count: 2
+        enableAutoScaling: true
+        minCount: 2
+        maxCount: 3
+        maxPods: 110
+        nodeTaints: [
+          'CriticalAddonsOnly=true:NoSchedule'
+        ]
+        vnetSubnetID: subnetId
+        availabilityZones: availabilityZones
+        upgradeSettings: {
+          maxSurge: '33%'
+        }
+      }
+    ]
+  }
+}
+
+// Pools are chained because AKS rejects concurrent agent pool operations on one cluster.
+resource cpuPool 'Microsoft.ContainerService/managedClusters/agentPools@2026-08-01' = {
+  parent: cluster
+  name: 'cpupool'
+  properties: {
+    mode: 'User'
+    osType: 'Linux'
+    osSKU: 'AzureLinux'
+    vmSize: cpuVmSize
+    type: 'VirtualMachineScaleSets'
+    count: 1
+    enableAutoScaling: true
+    minCount: 1
+    maxCount: cpuMaxCount
+    maxPods: 110
+    nodeLabels: {
+      workload: 'cpu'
+    }
+    vnetSubnetID: subnetId
+    availabilityZones: availabilityZones
+    upgradeSettings: {
+      maxSurge: '33%'
+    }
+  }
+}
+
+resource trainPool 'Microsoft.ContainerService/managedClusters/agentPools@2026-08-01' = if (enableGpu) {
+  parent: cluster
+  name: 'trainpool'
+  dependsOn: [
+    cpuPool
+  ]
+  properties: {
+    mode: 'User'
+    osType: 'Linux'
+    osSKU: 'Ubuntu'
+    vmSize: trainVmSize
+    type: 'VirtualMachineScaleSets'
+    count: 0
+    enableAutoScaling: true
+    minCount: 0
+    maxCount: trainMaxCount
+    maxPods: 110
+    osDiskSizeGB: 256
+    nodeLabels: {
+      workload: 'training'
+    }
+    nodeTaints: [
+      'workload=training:NoSchedule'
+    ]
+    gpuProfile: managedGpu
+    vnetSubnetID: subnetId
+    availabilityZones: gpuAvailabilityZones
+    upgradeSettings: gpuUpgrade
+  }
+}
+
+resource servePool 'Microsoft.ContainerService/managedClusters/agentPools@2026-08-01' = if (enableGpu) {
+  parent: cluster
+  name: 'servepool'
+  dependsOn: [
+    trainPool
+  ]
+  properties: {
+    mode: 'User'
+    osType: 'Linux'
+    osSKU: 'Ubuntu'
+    vmSize: serveVmSize
+    type: 'VirtualMachineScaleSets'
+    count: 1
+    enableAutoScaling: true
+    minCount: 1
+    maxCount: serveMaxCount
+    maxPods: 110
+    osDiskSizeGB: 256
+    nodeLabels: {
+      workload: 'serving'
+    }
+    nodeTaints: [
+      'workload=serving:NoSchedule'
+    ]
+    gpuProfile: managedGpu
+    vnetSubnetID: subnetId
+    availabilityZones: gpuAvailabilityZones
+    upgradeSettings: gpuUpgrade
+  }
+}
+
+// The agents find their rules through these association names.
+resource containerInsightsAssociation 'Microsoft.Insights/dataCollectionRuleAssociations@2023-03-11' = {
+  name: 'ContainerInsightsExtension'
+  scope: cluster
+  properties: {
+    description: 'Container Insights logs and events. Deleting this association stops container log collection.'
+    dataCollectionRuleId: containerInsightsRuleId
+  }
+}
+
+resource prometheusAssociation 'Microsoft.Insights/dataCollectionRuleAssociations@2023-03-11' = {
+  name: 'MSProm-${location}-${name}'
+  scope: cluster
+  properties: {
+    description: 'Managed Prometheus. Deleting this association stops metric collection.'
+    dataCollectionRuleId: prometheusRuleId
+  }
+}
+
+resource auditLogs 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+  name: 'kube-audit-admin'
+  scope: cluster
+  properties: {
+    workspaceId: logAnalyticsWorkspaceId
+    logAnalyticsDestinationType: 'Dedicated'
+    logs: [
+      {
+        category: 'kube-audit-admin'
+        enabled: true
+      }
+    ]
+  }
+}
+
+// Cluster User lets each group fetch a kubeconfig; Kubernetes RBAC in platform/policies scopes what it can do.
+resource clusterUsers 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
+  for groupId in [adminGroupObjectId, modelDeveloperGroupObjectId]: {
+    name: guid(cluster.id, groupId, clusterUserRoleId)
+    scope: cluster
+    properties: {
+      principalId: groupId
+      principalType: 'Group'
+      roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', clusterUserRoleId)
+    }
+  }
+]
+
+output name string = cluster.name
+output id string = cluster.id
+output oidcIssuerUrl string = cluster.properties.oidcIssuerProfile.issuerURL

@@ -1,0 +1,22 @@
+# Kueue injects these node labels and tolerations into admitted RayJob pod templates.
+# No flavor targets the serving pool, so training can never be admitted onto serving GPUs.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: training-cpu
+spec:
+  nodeLabels:
+    workload: cpu
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: training-gpu
+spec:
+  nodeLabels:
+    workload: training
+  tolerations:
+    - key: workload
+      operator: Equal
+      value: training
+      effect: NoSchedule

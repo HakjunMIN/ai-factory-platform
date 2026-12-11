@@ -1,0 +1,119 @@
+# Defense in depth behind Kubernetes RBAC: pods must stay on their namespace's node pools,
+# and RayJobs must go through the Kueue training queue with every pod template placed explicitly.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ai-platform-pod-placement
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [model-training, model-serving]
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+        scope: Namespaced
+  variables:
+    - name: allowedWorkloads
+      expression: "request.namespace == 'model-training' ? ['training', 'cpu'] : ['serving', 'cpu']"
+    - name: blockedWorkload
+      expression: "request.namespace == 'model-training' ? 'serving' : 'training'"
+    - name: tolerations
+      expression: "has(object.spec.tolerations) ? object.spec.tolerations : []"
+  validations:
+    - expression: >-
+        has(object.spec.nodeSelector) && 'workload' in object.spec.nodeSelector
+        && object.spec.nodeSelector['workload'] in variables.allowedWorkloads
+      message: "Pods must set nodeSelector workload to their namespace pool (training or serving) or cpu."
+      reason: Forbidden
+    - expression: "!has(object.spec.nodeName) || object.spec.nodeName == ''"
+      message: "Pods must not bypass the scheduler with spec.nodeName."
+      reason: Forbidden
+    - expression: >-
+        variables.tolerations.all(t, !(has(t.operator) && t.operator == 'Exists'
+        && (!has(t.key) || t.key == '' || t.key == 'workload')))
+      message: "Wildcard tolerations for all taints or for the workload taint are not allowed."
+      reason: Forbidden
+    - expression: >-
+        variables.tolerations.all(t, !(has(t.key) && t.key == 'workload'
+        && has(t.value) && t.value == variables.blockedWorkload))
+      message: "Training pods must not tolerate serving nodes, and serving pods must not tolerate training nodes."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ai-platform-pod-placement
+spec:
+  policyName: ai-platform-pod-placement
+  validationActions: [Deny]
+---
+# UPDATE is included because Kueue injects flavor placement on admission; the result must stay valid.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ai-platform-rayjob-queue
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [model-training]
+    resourceRules:
+      - apiGroups: [ray.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [rayjobs]
+        scope: Namespaced
+  variables:
+    - name: templates
+      expression: >-
+        has(object.spec.rayClusterSpec)
+        ? [dyn(object.spec.rayClusterSpec.headGroupSpec.template)]
+          + (has(object.spec.rayClusterSpec.workerGroupSpecs)
+            ? object.spec.rayClusterSpec.workerGroupSpecs.map(g, dyn(g.template)) : [])
+          + (has(object.spec.submitterPodTemplate) ? [dyn(object.spec.submitterPodTemplate)] : [])
+        : []
+  validations:
+    - expression: >-
+        has(object.metadata.labels) && 'kueue.x-k8s.io/queue-name' in object.metadata.labels
+        && object.metadata.labels['kueue.x-k8s.io/queue-name'] == 'training'
+      message: "RayJobs must set label kueue.x-k8s.io/queue-name: training."
+      reason: Forbidden
+    - expression: "has(object.spec.rayClusterSpec)"
+      message: "RayJobs must define rayClusterSpec; clusterSelector reuse of an existing cluster is not allowed."
+      reason: Forbidden
+    - expression: >-
+        (has(object.spec.submissionMode) && object.spec.submissionMode != 'K8sJobMode')
+        || has(object.spec.submitterPodTemplate)
+      message: "K8sJobMode RayJobs must define submitterPodTemplate so the submitter pod is placed on the cpu pool."
+      reason: Forbidden
+    - expression: >-
+        variables.templates.all(t, has(t.spec.nodeSelector) && 'workload' in t.spec.nodeSelector
+        && t.spec.nodeSelector['workload'] in ['cpu', 'training'])
+      message: "Every head, worker and submitter template must set nodeSelector workload to cpu or training."
+      reason: Forbidden
+    - expression: "variables.templates.all(t, !has(t.spec.nodeName) || t.spec.nodeName == '')"
+      message: "RayJob pod templates must not set spec.nodeName."
+      reason: Forbidden
+    - expression: >-
+        variables.templates.all(t, !has(t.spec.tolerations) || t.spec.tolerations.all(x,
+        !(has(x.operator) && x.operator == 'Exists' && (!has(x.key) || x.key == '' || x.key == 'workload'))
+        && !(has(x.key) && x.key == 'workload' && has(x.value) && x.value == 'serving')))
+      message: "RayJob pod templates must not use wildcard tolerations or tolerate serving nodes."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ai-platform-rayjob-queue
+spec:
+  policyName: ai-platform-rayjob-queue
+  validationActions: [Deny]

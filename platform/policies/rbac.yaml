@@ -1,0 +1,83 @@
+# Rendered by scripts/bootstrap.sh. Model developers submit RayJobs through Kueue and manage RayServices.
+# They cannot create Pods, Jobs or RayClusters directly, which would bypass the training queue.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: model-developer
+  namespace: model-training
+rules:
+  - apiGroups: [ray.io]
+    resources: [rayjobs]
+    verbs: [create, delete, get, list, watch]
+  - apiGroups: [ray.io]
+    resources: [rayjobs/status, rayclusters, rayclusters/status]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods, pods/log, services, events]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/portforward]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create, delete, get, list, watch, update, patch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch]
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [workloads, localqueues]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: model-developer
+  namespace: model-training
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: model-developer
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: ${modelDeveloperGroupObjectId}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: model-developer
+  namespace: model-serving
+rules:
+  - apiGroups: [ray.io]
+    resources: [rayservices]
+    verbs: [create, delete, get, list, watch, update, patch]
+  - apiGroups: [ray.io]
+    resources: [rayservices/status, rayclusters, rayclusters/status]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods, pods/log, services, events]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/portforward]
+    verbs: [create]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [httproutes]
+    verbs: [get, list, watch]
+  # samples/serving/deploy.sh checks GPU headroom before starting a NewCluster upgrade.
+  - apiGroups: [""]
+    resources: [resourcequotas]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: model-developer
+  namespace: model-serving
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: model-developer
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: ${modelDeveloperGroupObjectId}

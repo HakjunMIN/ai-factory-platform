@@ -1,0 +1,132 @@
+# Managed Prometheus scrape targets for Ray (training and serving) and the Kueue controller.
+# Requires the AKS managed Prometheus add-on, which installs the azmonitoring.coreos.com CRDs.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-monitoring
+---
+# KubeRay adds the "metrics" port (8080) to every Ray head and worker. vLLM engine metrics appear as ray_vllm_*.
+apiVersion: azmonitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ray-nodes
+  namespace: model-training
+spec:
+  labelLimit: 63
+  labelNameLengthLimit: 511
+  labelValueLengthLimit: 1023
+  selector:
+    matchExpressions:
+      - key: ray.io/node-type
+        operator: Exists
+  podMetricsEndpoints:
+    - port: metrics
+      relabelings:
+        - action: replace
+          sourceLabels: [__meta_kubernetes_pod_label_ray_io_cluster]
+          targetLabel: ray_io_cluster
+---
+apiVersion: azmonitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ray-nodes
+  namespace: model-serving
+spec:
+  labelLimit: 63
+  labelNameLengthLimit: 511
+  labelValueLengthLimit: 1023
+  selector:
+    matchExpressions:
+      - key: ray.io/node-type
+        operator: Exists
+  podMetricsEndpoints:
+    - port: metrics
+      relabelings:
+        - action: replace
+          sourceLabels: [__meta_kubernetes_pod_label_ray_io_cluster]
+          targetLabel: ray_io_cluster
+---
+# Kueue serves metrics over HTTPS behind Kubernetes authentication and authorization.
+# This token can only GET /metrics; it lives in its own namespace so the collector reads no other secrets.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kueue-metrics-scraper
+  namespace: platform-monitoring
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kueue-metrics-scraper-token
+  namespace: platform-monitoring
+  annotations:
+    kubernetes.io/service-account.name: kueue-metrics-scraper
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kueue-metrics-scraper
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kueue-metrics-reader
+subjects:
+  - kind: ServiceAccount
+    name: kueue-metrics-scraper
+    namespace: platform-monitoring
+---
+# Required on Kubernetes 1.37 and later, where the collector loses cluster-wide secret access.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ama-metrics-secrets-reader
+  namespace: platform-monitoring
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ama-metrics-secrets-reader
+  namespace: platform-monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ama-metrics-secrets-reader
+subjects:
+  - kind: ServiceAccount
+    name: ama-metrics-serviceaccount
+    namespace: kube-system
+---
+apiVersion: azmonitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: kueue-controller
+  namespace: platform-monitoring
+spec:
+  labelLimit: 63
+  labelNameLengthLimit: 511
+  labelValueLengthLimit: 1023
+  namespaceSelector:
+    matchNames:
+      - kueue-system
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: kueue
+      app.kubernetes.io/component: metrics-service
+  endpoints:
+    - port: https
+      scheme: https
+      path: /metrics
+      # The controller's metrics certificate is self-signed; the bearer token still authenticates the scrape.
+      tlsConfig:
+        insecureSkipVerify: true
+      authorization:
+        type: Bearer
+        credentials:
+          name: kueue-metrics-scraper-token
+          key: token

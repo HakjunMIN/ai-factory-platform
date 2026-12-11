@@ -1,0 +1,13 @@
+# Direct dependencies of the training image. Regenerate requirements.txt from the repository root:
+#   uv pip compile samples/training/requirements.in --python-version 3.12 \
+#     --python-platform x86_64-manylinux_2_28 --no-annotate \
+#     --custom-compile-command "see samples/training/requirements.in" -o samples/training/requirements.txt
+# LLaMA-Factory 0.9.5 breaks Ray Train mode; 0.9.4 requires transformers<=4.57.1.
+ray[default,data,serve]==2.55.1
+torch==2.10.0
+torchvision==0.25.0
+torchaudio==2.10.0
+llamafactory==0.9.4
+transformers==4.57.1
+azure-identity==1.27.1
+azure-storage-blob==12.31.1

@@ -1,0 +1,185 @@
+# Serves one exported model revision (models/serving/<EXPORT_ID>) as an OpenAI-compatible API with Ray Serve LLM.
+# Render and apply with samples/serving/deploy.sh; placeholders are filled by scripts/render.py.
+# Serving is not admitted through Kueue: the model-serving ResourceQuota (2 GPUs) is the only GPU limit.
+# A new EXPORT_ID changes rayClusterConfig, so KubeRay starts a new RayCluster (NewCluster upgrade), waits until it
+# serves, switches the serve service to it and deletes the old cluster. The old revision serves until then.
+# Only the prepare-model init container gets the serve-workload identity token; the head has no Azure access.
+apiVersion: ray.io/v1
+kind: RayService
+metadata:
+  name: qwen-finetuned
+  namespace: model-serving
+  labels:
+    app.kubernetes.io/part-of: ai-platform
+    app.kubernetes.io/component: model-serving
+    ai-platform.io/serving-revision: ${EXPORT_ID}
+spec:
+  upgradeStrategy:
+    type: NewCluster
+  # model_id is the backendModel of the aks entry in config/models.json; APIM rewrites the model name to it.
+  # model_source must match samples/serving/prepare_model.py MODEL_ROOT (enforced by tests).
+  # max_model_len is the serving limit; evaluation (samples/evaluation/evaluate.py) runs with 2048.
+  serveConfigV2: |
+    applications:
+      - name: llm
+        import_path: ray.serve.llm:build_openai_app
+        route_prefix: /
+        args:
+          llm_configs:
+            - model_loading_config:
+                model_id: qwen-finetuned
+                model_source: /tmp/ai-platform/models/${EXPORT_ID}
+              # ray_vllm_* metrics for the platform alerts. Request logging stays off so prompts never reach pod logs.
+              log_engine_metrics: true
+              engine_kwargs:
+                dtype: bfloat16
+                max_model_len: 8192
+                gpu_memory_utilization: 0.9
+              deployment_config:
+                autoscaling_config:
+                  min_replicas: 1
+                  max_replicas: 1
+  rayClusterConfig:
+    rayVersion: "2.55.1"
+    enableInTreeAutoscaling: false
+    headGroupSpec:
+      rayStartParams:
+        num-cpus: "0"
+        num-gpus: "0"
+        dashboard-host: 0.0.0.0
+        disable-usage-stats: "true"
+      template:
+        spec:
+          automountServiceAccountToken: false
+          nodeSelector:
+            workload: cpu
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: ray-head
+              image: ${INFERENCE_IMAGE}
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: HF_HUB_OFFLINE
+                  value: "1"
+              ports:
+                - containerPort: 6379
+                  name: gcs-server
+                - containerPort: 8265
+                  name: dashboard
+                - containerPort: 10001
+                  name: client
+                - containerPort: 8000
+                  name: serve
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: 8Gi
+                limits:
+                  cpu: "2"
+                  memory: 8Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: work
+                  mountPath: /tmp/ai-platform
+          volumes:
+            - name: work
+              emptyDir: {}
+    workerGroupSpecs:
+      - groupName: gpu-workers
+        replicas: 1
+        minReplicas: 1
+        maxReplicas: 1
+        rayStartParams:
+          num-gpus: "1"
+        template:
+          metadata:
+            labels:
+              azure.workload.identity/use: "true"
+              ai-platform.io/serving-revision: ${EXPORT_ID}
+            annotations:
+              azure.workload.identity/skip-containers: ray-worker
+          spec:
+            serviceAccountName: serve-workload
+            nodeSelector:
+              workload: serving
+            tolerations:
+              - key: workload
+                operator: Equal
+                value: serving
+                effect: NoSchedule
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 65532
+              runAsGroup: 65532
+              fsGroup: 65532
+              seccompProfile:
+                type: RuntimeDefault
+            # Runs before Ray starts on this node; a failed download keeps the worker and its replica from starting.
+            initContainers:
+              - name: prepare-model
+                image: ${INFERENCE_IMAGE}
+                imagePullPolicy: IfNotPresent
+                command: ["python3", "-m", "samples.serving.prepare_model"]
+                env:
+                  - name: EXPORT_ID
+                    value: ${EXPORT_ID}
+                  - name: AZURE_STORAGE_ACCOUNT_NAME
+                    value: ${AZURE_STORAGE_ACCOUNT_NAME}
+                resources:
+                  requests:
+                    cpu: "2"
+                    memory: 8Gi
+                  limits:
+                    cpu: "2"
+                    memory: 8Gi
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop: [ALL]
+                volumeMounts:
+                  - name: work
+                    mountPath: /tmp/ai-platform
+            containers:
+              - name: ray-worker
+                image: ${INFERENCE_IMAGE}
+                imagePullPolicy: IfNotPresent
+                env:
+                  - name: HF_HUB_OFFLINE
+                    value: "1"
+                ports:
+                  - containerPort: 8000
+                    name: serve
+                # The merged model (about 15 GB for a 7B model in bf16) and vLLM caches live in the work emptyDir.
+                resources:
+                  requests:
+                    cpu: "20"
+                    memory: 180Gi
+                    nvidia.com/gpu: "1"
+                  limits:
+                    cpu: "20"
+                    memory: 180Gi
+                    nvidia.com/gpu: "1"
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop: [ALL]
+                volumeMounts:
+                  - name: work
+                    mountPath: /tmp/ai-platform
+                  - name: shm
+                    mountPath: /dev/shm
+            volumes:
+              - name: work
+                emptyDir: {}
+              - name: shm
+                emptyDir:
+                  medium: Memory

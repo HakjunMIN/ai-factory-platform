@@ -1,0 +1,43 @@
+# GPU ceilings assume one GPU per node. Keep in sync with trainMaxCount and serveMaxCount in infra/main.bicep
+# and with the training-gpu quota in platform/queues/cluster-queues.yaml.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: gpu
+  namespace: model-training
+spec:
+  hard:
+    requests.nvidia.com/gpu: "4"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: gpu
+  namespace: model-serving
+spec:
+  hard:
+    requests.nvidia.com/gpu: "2"
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: default-requests
+  namespace: model-training
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 100m
+        memory: 128Mi
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: default-requests
+  namespace: model-serving
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 100m
+        memory: 128Mi

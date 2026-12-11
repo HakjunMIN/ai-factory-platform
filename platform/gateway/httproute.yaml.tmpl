@@ -1,0 +1,29 @@
+# Routes the private serving hostname to the RayService serve service (samples/serving/rayservice.yaml.tmpl).
+# Exact matches expose only the OpenAI endpoints APIM calls; Ray Serve's /-/routes and /-/healthz stay internal.
+# KubeRay points <rayservice>-serve-svc at the ready cluster, so the route survives NewCluster upgrades.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: qwen-finetuned
+  namespace: model-serving
+  labels:
+    app.kubernetes.io/part-of: ai-platform
+    app.kubernetes.io/component: serving-gateway
+spec:
+  parentRefs:
+    - name: serving
+      namespace: platform-gateway
+      sectionName: https
+  hostnames:
+    - ${privateServingHostname}
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /v1/chat/completions
+        - path:
+            type: Exact
+            value: /v1/models
+      backendRefs:
+        - name: qwen-finetuned-serve-svc
+          port: 8000

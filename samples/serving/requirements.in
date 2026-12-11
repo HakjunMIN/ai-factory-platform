@@ -1,0 +1,15 @@
+# Direct dependencies of the inference image (evaluation, export and serving). Regenerate requirements.txt from the
+# repository root:
+#   uv pip compile samples/serving/requirements.in --python-version 3.12 \
+#     --python-platform x86_64-manylinux_2_34 --no-annotate --only-binary :all: \
+#     --custom-compile-command "see samples/serving/requirements.in" -o samples/serving/requirements.txt
+# vLLM 0.18.0 ships only manylinux_2_31 wheels, so this lock cannot target manylinux_2_28 like the training lock;
+# pip refuses the wheels at build time if the base image's glibc is too old.
+# PEFT must match samples/training/requirements.txt so adapters merge with the release that trained them.
+ray[default,data,serve,llm]==2.55.1
+vllm==0.18.0
+torch==2.10.0
+transformers==4.57.1
+peft==0.17.1
+azure-identity==1.27.1
+azure-storage-blob==12.31.1

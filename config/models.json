@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "models": [
+    {
+      "alias": "foundry-chat",
+      "backend": "foundry",
+      "backendModel": "configure-foundry-deployment",
+      "requiredRole": "Models.Foundry.Invoke",
+      "capabilities": {"chat": true, "streaming": true, "tools": false},
+      "published": false,
+      "artifactRevision": null
+    },
+    {
+      "alias": "qwen-finetuned",
+      "backend": "aks",
+      "backendModel": "qwen-finetuned",
+      "requiredRole": "Models.Aks.Invoke",
+      "capabilities": {"chat": true, "streaming": true, "tools": false},
+      "published": false,
+      "artifactRevision": null
+    }
+  ]
+}

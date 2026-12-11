@@ -1,0 +1,35 @@
+# Ray heads and submitters (no GPU) fit training-cpu first; GPU workers fall through to training-gpu.
+# training-gpu quota = trainMaxCount nodes x 1 GPU (Standard_NC24ads_A100_v4). Update with infra/main.bicep.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: training
+spec:
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: model-training
+  queueingStrategy: BestEffortFIFO
+  preemption:
+    withinClusterQueue: Never
+  resourceGroups:
+    - coveredResources:
+        - cpu
+        - memory
+        - nvidia.com/gpu
+      flavors:
+        - name: training-cpu
+          resources:
+            - name: cpu
+              nominalQuota: 8
+            - name: memory
+              nominalQuota: 32Gi
+            - name: nvidia.com/gpu
+              nominalQuota: 0
+        - name: training-gpu
+          resources:
+            - name: cpu
+              nominalQuota: 80
+            - name: memory
+              nominalQuota: 720Gi
+            - name: nvidia.com/gpu
+              nominalQuota: 4

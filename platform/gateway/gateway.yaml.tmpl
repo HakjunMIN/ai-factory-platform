@@ -1,0 +1,38 @@
+# Private HTTPS entry point for AKS-served models. APIM is the only intended client (see the aks NSG rules).
+# Render and apply with scripts/gateway.sh as a platform admin; placeholders are filled by scripts/render.py.
+# The App Routing Istio Gateway API implementation syncs the Key Vault certificate through the gateway-tls
+# workload identity and creates an internal load balancer on the reserved private serving IP.
+# https://learn.microsoft.com/azure/aks/app-routing-gateway-api-dns-tls and https://learn.microsoft.com/azure/aks/internal-lb
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: serving
+  namespace: platform-gateway
+  labels:
+    app.kubernetes.io/part-of: ai-platform
+    app.kubernetes.io/component: serving-gateway
+spec:
+  gatewayClassName: approuting-istio
+  infrastructure:
+    annotations:
+      service.beta.kubernetes.io/azure-load-balancer-internal: "true"
+      service.beta.kubernetes.io/azure-load-balancer-ipv4: ${privateServingIp}
+  listeners:
+    - name: https
+      hostname: ${privateServingHostname}
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        options:
+          kubernetes.azure.com/tls-cert-keyvault-uri: ${certificateUri}
+          kubernetes.azure.com/tls-cert-service-account: gateway-tls
+      # Only routes from model-serving attach; model developers cannot create routes (platform/policies/rbac.yaml).
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: model-serving
+        kinds:
+          - kind: HTTPRoute

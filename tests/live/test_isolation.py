@@ -1,0 +1,299 @@
+"""Live isolation checks on a deployed platform; see docs/guides/09-validation.md.
+
+Spec checks: the AKS serving and data backends are not reachable from the public network, training cannot be
+placed on the serving GPU pool, and training demand above the queue quota waits in the queue.
+
+Run from the VNet-connected management host, signed in with az as a member of the AKS admin group. The public
+network probe needs the opposite position: run it from a host outside the VNet with `-k public_network`; on the
+management host it is skipped as not executed, because private DNS answers there. Nothing here uses a GPU: the
+placement checks are server-side dry runs, and the over-quota RayJob asks for more GPUs than the queue has, so
+Kueue never admits it. That RayJob is deleted afterwards.
+"""
+
+import ipaddress
+import json
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+import yaml
+
+from samples.training.submit_values import job_values
+from scripts.render import render_manifest
+
+ROOT = Path(__file__).resolve().parents[2]
+TRAINING, SERVING, GATEWAY = "model-training", "model-serving", "platform-gateway"
+GPU = "nvidia.com/gpu"
+PLACEHOLDER_DIGEST = "sha256:" + "0" * 64
+DATASET_REVISION = "viggo-000000000000"
+QUEUE_WAIT_SECONDS = 180
+SERVING_TOLERATION = {"key": "workload", "operator": "Equal", "value": "serving", "effect": "NoSchedule"}
+
+
+def az(*args):
+    result = subprocess.run(["az", *args, "--output", "json"], capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(f"az {' '.join(args[:3])} failed: {result.stderr.strip()}")
+    return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+def kubectl(context, *args, stdin=None):
+    command = ["kubectl", "--context", context.aksName, *args]
+    return subprocess.run(command, input=stdin, capture_output=True, text=True, check=False)
+
+
+def kubectl_json(context, *args):
+    result = kubectl(context, *args, "-o", "json")
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.fixture(scope="module")
+def cluster(live_context):
+    az("aks", "get-credentials", "--resource-group", live_context.resourceGroup, "--name", live_context.aksName,
+       "--overwrite-existing")
+    subprocess.run(["kubelogin", "convert-kubeconfig", "-l", "azurecli", "--context", live_context.aksName], check=True)
+    return live_context
+
+
+def training_job(context, run_id):
+    image = f"{context.acrLoginServer}/live-isolation@{PLACEHOLDER_DIGEST}"
+    values = job_values(context, image, DATASET_REVISION, run_id)
+    (job,) = yaml.safe_load_all(render_manifest((ROOT / "samples/training/rayjob.yaml.tmpl").read_text(), values))
+    return job
+
+
+def gpu_workers(job):
+    (group,) = job["spec"]["rayClusterSpec"]["workerGroupSpecs"]
+    return group
+
+
+def dry_run(context, manifest):
+    return kubectl(context, "create", "--dry-run=server", "-f", "-", stdin=yaml.safe_dump(manifest))
+
+
+def suffix():
+    return uuid.uuid4().hex[:6]
+
+
+# --- public network ---
+
+
+def test_backend_settings_turn_off_public_access(live_context):
+    group = live_context.resourceGroup
+    storage = az("storage", "account", "show", "-g", group, "-n", live_context.storageAccountName)
+    vault = az("keyvault", "show", "-g", group, "-n", live_context.keyVaultName)
+    registry = az("acr", "show", "-g", group, "-n", live_context.acrLoginServer.split(".", 1)[0])
+    subdomain = urlsplit(live_context.foundryEndpoint).hostname.split(".", 1)[0]
+    (foundry,) = [
+        account
+        for account in az("cognitiveservices", "account", "list", "-g", group)
+        if account["properties"].get("customSubDomainName") == subdomain
+    ]
+    aks = az("aks", "show", "-g", group, "-n", live_context.aksName)
+    found = {
+        "storage.publicNetworkAccess": storage["publicNetworkAccess"],
+        "storage.allowSharedKeyAccess": storage["allowSharedKeyAccess"],
+        "storage.allowBlobPublicAccess": storage["allowBlobPublicAccess"],
+        "keyVault.publicNetworkAccess": vault["properties"]["publicNetworkAccess"],
+        "acr.publicNetworkAccess": registry["publicNetworkAccess"],
+        "acr.adminUserEnabled": registry["adminUserEnabled"],
+        "foundry.publicNetworkAccess": foundry["properties"]["publicNetworkAccess"],
+        "foundry.disableLocalAuth": foundry["properties"]["disableLocalAuth"],
+        "aks.enablePrivateCluster": aks["apiServerAccessProfile"]["enablePrivateCluster"],
+        "aks.enablePrivateClusterPublicFqdn": aks["apiServerAccessProfile"]["enablePrivateClusterPublicFqdn"],
+        "aks.disableLocalAccounts": aks["disableLocalAccounts"],
+    }
+    assert found == {
+        "storage.publicNetworkAccess": "Disabled",
+        "storage.allowSharedKeyAccess": False,
+        "storage.allowBlobPublicAccess": False,
+        "keyVault.publicNetworkAccess": "Disabled",
+        "acr.publicNetworkAccess": "Disabled",
+        "acr.adminUserEnabled": False,
+        "foundry.publicNetworkAccess": "Disabled",
+        "foundry.disableLocalAuth": True,
+        "aks.enablePrivateCluster": True,
+        "aks.enablePrivateClusterPublicFqdn": False,
+        "aks.disableLocalAccounts": True,
+    }
+
+
+def addresses(host):
+    try:
+        return {ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)}
+    except socket.gaierror:
+        return set()
+
+
+def probe(url, resource=None):
+    headers = {"x-ms-version": "2023-11-03"}
+    if resource:
+        headers["Authorization"] = f"Bearer {az('account', 'get-access-token', '--resource', resource)['accessToken']}"
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 - URL from the deployment
+            return response.status, response.headers, response.read()
+    except urllib.error.HTTPError as error:
+        with error:
+            return error.code, error.headers, error.read()
+
+
+def test_public_network_cannot_reach_data_or_serving_backends(live_context):
+    storage_host = f"{live_context.storageAccountName}.blob.core.windows.net"
+    if any(address.is_private for address in addresses(storage_host)):
+        pytest.skip("not executed: this host resolves private endpoints; run -k public_network outside the VNet")
+
+    status, headers, _ = probe(f"https://{storage_host}/?comp=list", "https://storage.azure.com/")
+    storage = (status, headers.get("x-ms-error-code"))
+    status, _, body = probe(f"https://{live_context.keyVaultName}.vault.azure.net/secrets?api-version=7.4",
+                            "https://vault.azure.net")
+    vault = (status, json.loads(body or b"{}").get("error", {}).get("innererror", {}).get("code"))
+    registry, _, _ = probe(f"https://{live_context.acrLoginServer}/v2/")
+    foundry, _, _ = probe(f"{live_context.foundryEndpoint.rstrip('/')}/models", "https://cognitiveservices.azure.com")
+    serving = addresses(live_context.privateServingHostname)
+    # Rejections by network rule, not by missing RBAC (AuthorizationPermissionMismatch) or missing auth (401).
+    assert {
+        "storage": storage,
+        "keyVault": vault,
+        "acr": registry,
+        "foundry": foundry,
+        "servingHostnamePublic": any(not address.is_private for address in serving),
+    } == {
+        "storage": (403, "AuthorizationFailure"),
+        "keyVault": (403, "ForbiddenByConnection"),
+        "acr": 403,
+        "foundry": 403,
+        "servingHostnamePublic": False,
+    }
+
+
+def test_only_the_serving_gateway_has_a_load_balancer_address_and_it_is_private(cluster):
+    services = kubectl_json(cluster, "get", "services", "-A")["items"]
+    balanced = {
+        f"{svc['metadata']['namespace']}/{svc['metadata']['name']}": {
+            ingress.get("ip") for ingress in svc.get("status", {}).get("loadBalancer", {}).get("ingress") or []
+        }
+        for svc in services
+        if svc["spec"]["type"] == "LoadBalancer"
+    }
+    assert [name for name in balanced if name.startswith(f"{GATEWAY}/")] == list(balanced), balanced
+    assert {ip for ips in balanced.values() for ip in ips} == {cluster.privateServingIp}, balanced
+    ray_exposed = [
+        f"{svc['metadata']['namespace']}/{svc['metadata']['name']}"
+        for svc in services
+        if svc["metadata"]["namespace"] in (TRAINING, SERVING) and svc["spec"]["type"] in ("LoadBalancer", "NodePort")
+    ]
+    assert ray_exposed == []
+
+
+# --- training placement ---
+
+
+def test_unchanged_training_rayjob_passes_admission(cluster):
+    result = dry_run(cluster, training_job(cluster, f"live-control-{suffix()}"))
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("change", ["nodeSelector", "toleration"])
+def test_training_rayjob_cannot_target_the_serving_pool(cluster, change):
+    job = training_job(cluster, f"live-placement-{suffix()}")
+    spec = gpu_workers(job)["template"]["spec"]
+    if change == "nodeSelector":
+        spec["nodeSelector"] = {"workload": "serving"}
+    else:
+        spec["tolerations"] = [SERVING_TOLERATION]
+    result = dry_run(cluster, job)
+    assert result.returncode != 0
+    assert "ai-platform-rayjob-queue" in result.stderr, result.stderr
+
+
+def test_training_pod_cannot_be_placed_on_the_serving_pool(cluster):
+    image = f"{cluster.acrLoginServer}/live-isolation@{PLACEHOLDER_DIGEST}"
+    pod = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": f"live-placement-{suffix()}", "namespace": TRAINING},
+        "spec": {
+            "nodeSelector": {"workload": "serving"},
+            "tolerations": [SERVING_TOLERATION],
+            "containers": [{"name": "probe", "image": image}],
+        },
+    }
+    result = dry_run(cluster, pod)
+    assert result.returncode != 0
+    assert "ai-platform-pod-placement" in result.stderr, result.stderr
+
+
+# --- queue quota ---
+
+
+def gpu_quota(cluster_queue):
+    return sum(
+        int(resource["nominalQuota"])
+        for group in cluster_queue["spec"]["resourceGroups"]
+        for flavor in group["flavors"]
+        for resource in flavor["resources"]
+        if resource["name"] == GPU
+    )
+
+
+@pytest.fixture
+def over_quota_job(cluster):
+    run_id = f"live-over-quota-{suffix()}"
+    quota = gpu_quota(kubectl_json(cluster, "get", "clusterqueue", "training"))
+    job = training_job(cluster, run_id)
+    group = gpu_workers(job)
+    (per_worker,) = [
+        int(container["resources"]["requests"][GPU])
+        for container in group["template"]["spec"]["containers"]
+        if GPU in container.get("resources", {}).get("requests", {})
+    ]
+    replicas = quota // per_worker + 1
+    group.update(replicas=replicas, minReplicas=replicas, maxReplicas=replicas)
+    created = kubectl(cluster, "-n", TRAINING, "create", "-f", "-", stdin=yaml.safe_dump(job))
+    assert created.returncode == 0, created.stderr
+    try:
+        yield run_id
+    finally:
+        deleted = kubectl(cluster, "-n", TRAINING, "delete", "rayjob", run_id, "--ignore-not-found", "--wait=false")
+        assert deleted.returncode == 0, f"live test RayJob {TRAINING}/{run_id} left behind: {deleted.stderr}"
+
+
+def training_status(context, run_id):
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.status", run_id, "--context", context.aksName, "--json"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_training_above_the_queue_quota_waits_and_never_reaches_serving_gpus(cluster, over_quota_job):
+    deadline = time.monotonic() + QUEUE_WAIT_SECONDS
+    while True:
+        report = training_status(cluster, over_quota_job)
+        assert report["state"] == "queued", report
+        if GPU in report["detail"]:
+            break
+        if time.monotonic() > deadline:
+            pytest.fail(f"Kueue did not report the {GPU} shortfall within {QUEUE_WAIT_SECONDS}s: {report}")
+        time.sleep(5)
+
+    assert kubectl_json(cluster, "-n", TRAINING, "get", "rayjob", over_quota_job)["spec"]["suspend"] is True
+    pods = kubectl_json(cluster, "-n", TRAINING, "get", "pods")["items"]
+    assert [pod["metadata"]["name"] for pod in pods if pod["metadata"]["name"].startswith(over_quota_job)] == []
+    pools = {node["metadata"]["name"]: node["metadata"]["labels"].get("workload")
+             for node in kubectl_json(cluster, "get", "nodes")["items"]}
+    on_serving = [pod["metadata"]["name"] for pod in pods if pools.get(pod["spec"].get("nodeName")) == "serving"]
+    assert on_serving == []

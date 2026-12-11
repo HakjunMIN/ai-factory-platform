@@ -1,0 +1,383 @@
+---
+title: 10. 운영과 정리
+description: 관측 구성과 수집 상태 확인, 지표·로그 조회, 기본 알림, 실행 리소스와 데이터 정리, 데이터 보존과 전체 환경 삭제 절차
+---
+
+## 적용 범위
+
+* 대상: 플랫폼 관리자, 운영 담당자
+* 범위
+  * 관측 구성과 수집 상태 확인
+  * 지표(PromQL)와 로그(KQL) 조회
+  * 기본 알림과 임계값 조정
+  * RayJob, RayService, live 검사 잔여 API, 데이터 prefix 삭제: [cleanup.sh](../../scripts/cleanup.sh)
+  * 데이터 보존 설정과 전체 환경 삭제
+* 전제
+  * [02. 배포](02-platform-bootstrap.md#배포) 완료, `outputs/deployment.json` 보유
+  * 클러스터 명령은 VNet에 연결된 관리 호스트에서 `az aks get-credentials`, `kubelogin convert-kubeconfig -l azurecli` 실행 후 사용
+* 알림 임계값은 초기값이며 SLO가 아니다. 측정 후 조정한다.
+
+## 관측 구성
+
+| 신호 | 수집 방식 | 저장 위치 | 정의 |
+|------|------|------|------|
+| Ray·vLLM, Kueue, GPU 지표 | AKS 관리형 Prometheus 추가 기능(`ama-metrics`) | Azure Monitor 작업 영역 `<namePrefix>-amw` | [monitoring.bicep](../../infra/modules/monitoring.bicep), [platform/monitoring](../../platform/monitoring) |
+| 컨테이너 로그, Kubernetes 이벤트, Pod 목록 | Container Insights 데이터 수집 규칙 `MSCI-<지역>-<클러스터>`, 1분 간격 | Log Analytics `<namePrefix>-law`의 `ContainerLogV2`, `KubeEvents`, `KubePodInventory` | [monitoring.bicep](../../infra/modules/monitoring.bicep) |
+| API 서버 감사 | AKS 진단 설정 `kube-audit-admin`, 리소스별 테이블 | `AKSAuditAdmin` | [aks.bicep](../../infra/modules/aks.bicep) |
+| 모델 API 요청 | APIM 진단 → Application Insights `<namePrefix>-appi`(작업 영역 기반) | `AppRequests` | [apim.bicep](../../infra/modules/apim.bicep) |
+
+* Log Analytics 보존 기간: 매개변수 `logRetentionInDays`, 기본 30일
+* Container Insights는 네임스페이스 필터 없이 모든 네임스페이스를 수집한다.
+* `kube-audit-admin`은 get, list 요청을 제외한 감사 기록이다.
+* 모델 API 요청 기록
+  * 샘플링 100%, 오류 항상 기록, W3C correlation
+  * 헤더와 본문(프롬프트, 응답)은 기록하지 않는다.
+* Foundry 리소스 진단 로그는 수집하지 않는다. Foundry 모델 호출과 토큰 수는 APIM 요청 기록과 Foundry 플랫폼 지표로 확인한다([Foundry 모델](#foundry-모델)).
+
+### 지표 수집 대상
+
+| 대상 | 리소스 | 네임스페이스 | 수집 경로 |
+|------|------|------|------|
+| Ray 노드(학습) | PodMonitor `ray-nodes` | `model-training` | Pod 포트 `metrics`(8080) |
+| Ray 노드(서빙) | PodMonitor `ray-nodes` | `model-serving` | Pod 포트 `metrics`(8080) |
+| Kueue controller | ServiceMonitor `kueue-controller` | `platform-monitoring` | HTTPS `/metrics`, ServiceAccount 토큰 `kueue-metrics-scraper-token` |
+| GPU | ConfigMap `ama-metrics-settings-configmap`의 `dcgmexporter = true` | `kube-system` | AKS가 설치한 DCGM exporter |
+
+* NetworkPolicy는 Ray Pod의 8080 포트에 `ama-metrics` Pod만 허용한다.
+* Kueue 토큰은 `/metrics` 읽기 권한만 있다.
+
+### 수집 상태 확인
+
+```bash
+export AKS_NAME=<AKS 이름>
+kubectl --context "$AKS_NAME" get podmonitors.azmonitoring.coreos.com,servicemonitors.azmonitoring.coreos.com -A
+kubectl --context "$AKS_NAME" -n kube-system get pods | grep ama-metrics
+```
+
+* 예상 결과
+  * PodMonitor `ray-nodes` 2개, ServiceMonitor `kueue-controller` 1개
+  * `ama-metrics-*`, `ama-metrics-operator-targets-*`, `ama-metrics-ksm-*`, 노드별 `ama-metrics-node-*` Pod가 `Running`
+* 수집 대상별 상태는 Prometheus 화면에서 확인한다. PodMonitor와 ServiceMonitor 대상은 `ama-metrics-node-*`가 아닌 replica Pod(`ama-metrics-<해시>-<해시>`)가 수집한다.
+
+```bash
+kubectl --context "$AKS_NAME" -n kube-system port-forward <ama-metrics replica Pod 이름> 9090
+```
+
+* `http://127.0.0.1:9090/targets`에서 `ray-nodes`, `kueue-controller` 대상의 마지막 수집 시각과 오류를 확인한다.
+* Ray 대상은 RayJob 또는 RayService Pod가 실행 중일 때만 나타난다.
+* 설정 오류 확인
+  * `kubectl --context "$AKS_NAME" -n kube-system logs <ama-metrics-operator-targets Pod 이름> -c config-reader`
+  * 같은 Pod의 `-c targetallocator`
+* 근거: [관리형 Prometheus 문제 해결](https://learn.microsoft.com/azure/azure-monitor/containers/prometheus-metrics-troubleshoot)
+
+## 지표 조회
+
+* 조회 위치: Azure Monitor 작업 영역 `<namePrefix>-amw`의 Prometheus explorer
+* 관리형 Prometheus는 모든 시계열에 `cluster` 레이블을 붙인다.
+* Ray는 vLLM 지표 이름의 `vllm:`을 `ray_vllm_`로 바꿔 내보낸다. 모델은 `model_name` 레이블로 구분한다.
+* 카운터는 `_total` 접미사 여부를 확인하지 않았으므로 이 문서에서 쓰지 않는다. 히스토그램의 `_bucket`, `_sum`, `_count`와 gauge를 쓴다.
+
+### 서빙
+
+| 목적 | PromQL |
+|------|------|
+| 첫 토큰 지연(TTFT) p90, 5분 | `histogram_quantile(0.9, sum by (le, model_name) (rate(ray_vllm_time_to_first_token_seconds_bucket[5m])))` |
+| 토큰 간 지연 p90, 5분 | `histogram_quantile(0.9, sum by (le, model_name) (rate(ray_vllm_inter_token_latency_seconds_bucket[5m])))` |
+| 엔진 대기열 시간 p90, 5분 | `histogram_quantile(0.9, sum by (le, model_name) (rate(ray_vllm_request_queue_time_seconds_bucket[5m])))` |
+| 처리 중 요청 | `sum by (model_name) (ray_vllm_num_requests_running)` |
+| 대기 요청 | `sum by (model_name) (ray_vllm_num_requests_waiting)` |
+| KV 캐시 사용률(0~1) | `max by (model_name) (ray_vllm_kv_cache_usage_perc)` |
+| 시간당 생성 토큰 | `sum by (model_name) (increase(ray_vllm_request_generation_tokens_sum[1h]))` |
+| 시간당 입력 토큰 | `sum by (model_name) (increase(ray_vllm_request_prompt_tokens_sum[1h]))` |
+
+* 대기 요청이 계속 늘고 KV 캐시 사용률이 1에 가까우면 서빙 GPU가 포화 상태다. RayService replica 또는 서빙 노드를 늘린다([05. 서빙](05-serving.md)).
+* 학습 GPU는 설계상 사용률이 100%에 가까우므로 서빙 포화는 대기 요청으로 판단한다.
+
+### 학습 대기열
+
+| 목적 | PromQL |
+|------|------|
+| 대기 workload | `sum by (cluster_queue, status) (kueue_pending_workloads)` |
+| 실행 중 workload | `sum by (cluster_queue) (kueue_admitted_active_workloads)` |
+| GPU 사용량 | `kueue_cluster_queue_resource_usage{resource="nvidia.com/gpu"}` |
+| GPU quota | `kueue_cluster_queue_nominal_quota{resource="nvidia.com/gpu"}` |
+| admission 대기 p90, 1시간 | `histogram_quantile(0.9, sum by (le, cluster_queue) (rate(kueue_admission_wait_time_seconds_bucket[1h])))` |
+
+* `status`
+  * `active`: admission 대기열에 있는 workload
+  * `inadmissible`: admission을 시도했으나 실패했고, 클러스터 조건이 바뀔 때까지 재시도하지 않는 workload
+* 대기 원인은 `kubectl --context "$AKS_NAME" -n model-training get workloads`와 `describe`의 조건 메시지로 확인한다([03. 학습](03-training.md)).
+
+### GPU
+
+| 지표 | 의미 |
+|------|------|
+| `DCGM_FI_DEV_GPU_UTIL` | GPU 사용률(%) |
+| `DCGM_FI_DEV_FB_USED`, `DCGM_FI_DEV_FB_FREE` | GPU 메모리 사용량, 여유량(MiB) |
+| `DCGM_FI_DEV_POWER_USAGE` | 전력(W) |
+| `DCGM_FI_DEV_XID_ERRORS` | 마지막 XID 오류 코드. 0이 아니면 해당 노드 상태를 확인한다 |
+
+### Foundry 모델
+
+* Foundry 리소스의 플랫폼 지표로 조회한다. 진단 설정 없이 Azure Monitor에 기록된다.
+
+| 지표 | 의미 | 주요 차원 |
+|------|------|------|
+| `ModelRequests` | 모델 호출 수 | `ModelDeploymentName`, `StatusCode`, `StreamType` |
+| `ProcessedPromptTokens` | 입력 토큰 수 | `ModelDeploymentName` |
+| `GeneratedTokens` | 생성 토큰 수 | `ModelDeploymentName` |
+| `NormalizedTimeToFirstToken` | 토큰 수로 정규화한 첫 바이트 시간(ms) | `ModelDeploymentName`, `StreamType` |
+
+```bash
+az monitor metrics list --resource <Foundry 리소스 ID> --metric GeneratedTokens ProcessedPromptTokens \
+  --aggregation Total --interval PT1H --offset 1d --filter "ModelDeploymentName eq '*'"
+```
+
+* 근거: [Microsoft.CognitiveServices/accounts 지표](https://learn.microsoft.com/azure/azure-monitor/reference/supported-metrics/microsoft-cognitiveservices-accounts-metrics)
+
+## 로그 조회
+
+* 조회 위치: Log Analytics `<namePrefix>-law`의 로그
+* Application Insights가 작업 영역 기반이므로 모델 API 요청도 같은 작업 영역에서 조회한다.
+
+### 학습·서빙 Pod 오류
+
+```kusto
+ContainerLogV2
+| where TimeGenerated > ago(1h)
+| where PodNamespace in ("model-training", "model-serving")
+| where tostring(LogMessage) has_any ("Traceback", "ERROR", "CUDA out of memory")
+| project TimeGenerated, PodNamespace, PodName, ContainerName, LogMessage
+| order by TimeGenerated desc
+```
+
+### Kubernetes 경고 이벤트
+
+```kusto
+KubeEvents
+| where TimeGenerated > ago(1h)
+| where KubeEventType == "Warning"
+| where Namespace in ("model-training", "model-serving", "kuberay-system", "kueue-system")
+| project TimeGenerated, Namespace, ObjectKind, Name, Reason, Message, Count
+| order by TimeGenerated desc
+```
+
+* GPU 노드 부족이나 배치 조건 불일치는 `Reason`이 `FailedScheduling`인 이벤트로 나타난다.
+
+### 학습·서빙 리소스 삭제 감사
+
+```kusto
+AKSAuditAdmin
+| where TimeGenerated > ago(7d)
+| where Verb == "delete"
+| where tostring(ObjectRef.resource) in ("rayjobs", "rayservices", "workloads")
+| project TimeGenerated, User = tostring(User.username), Namespace = tostring(ObjectRef.namespace),
+    Name = tostring(ObjectRef.name), Resource = tostring(ObjectRef.resource), Code = toint(ResponseStatus.code)
+| order by TimeGenerated desc
+```
+
+### 모델 API 요청
+
+```kusto
+AppRequests
+| where TimeGenerated > ago(1h)
+| where Url has "/ai/"
+| summarize Requests = sum(ItemCount),
+    ServerErrors = sumif(ItemCount, ResultCode startswith "5"),
+    Throttled = sumif(ItemCount, ResultCode == "429"),
+    P90DurationMs = percentile(DurationMs, 90)
+    by bin(TimeGenerated, 5m)
+| order by TimeGenerated asc
+```
+
+* `DurationMs`는 스트리밍 응답 전체 시간이다. 첫 토큰 지연은 vLLM 지표 또는 [measure.py](../../samples/client/measure.py)로 확인한다([09. 지연 측정](09-validation.md#지연-측정)).
+* 사용자가 전달한 `correlation_id`(APIM `context.RequestId`)로 요청을 찾는다.
+  * APIM이 이 값을 어느 필드에 기록하는지 이 저장소에서 확인하지 않았다. 전체 열 검색을 사용한다.
+  * 결과가 없으면 시각과 상태 코드로 범위를 좁힌다.
+
+```kusto
+AppRequests
+| where TimeGenerated > ago(1d)
+| where * has "<correlation_id>"
+| project TimeGenerated, Name, Url, ResultCode, DurationMs, OperationId
+```
+
+## 기본 알림
+
+* 정의: [alerts.bicep](../../infra/modules/alerts.bicep). 매개변수는 [main.bicep](../../infra/main.bicep)에 있다.
+* 알림 수신: action group `<namePrefix>-platform-ag`
+  * 메일 주소: `alertEmailReceivers`, 기본 빈 목록
+  * 빈 목록이어도 발생한 알림은 Azure Monitor에 기록된다.
+
+| 알림 | 조건 | 심각도 | 평가 | 매개변수(기본값) |
+|------|------|------|------|------|
+| `<namePrefix>-model-api-5xx` | APIM `Requests`, `GatewayResponseCode` 500~504 합계 초과 | 2 | 1분마다, 5분 창 | `alertServerErrorsPer5Minutes`(10) |
+| `<namePrefix>-model-api-429` | APIM `Requests`, `GatewayResponseCode` 429 합계 초과 | 3 | 1분마다, 5분 창 | `alertThrottledPer5Minutes`(50) |
+| `<namePrefix>-model-api-backend-latency` | APIM `BackendDuration` 평균 초과 | 3 | 5분마다, 15분 창 | `alertBackendDurationMs`(60000) |
+| `ServingRequestsWaiting` | `max by (cluster, model_name) (ray_vllm_num_requests_waiting)` 초과 | 3 | 10분 지속 | `alertServingWaitingRequests`(10) |
+| `TrainingWorkloadsPending` | `sum by (cluster, cluster_queue) (kueue_pending_workloads) > 0` | 3 | 지정 시간 지속 | `alertTrainingQueueMinutes`(60분) |
+| 인증서 만료 | Key Vault `CertificateNearExpiry`, `CertificateExpired` 이벤트 | Sev2 | 이벤트 발생 시 | 없음 |
+
+* 429는 APIM 호출자별 rate limit과 backend quota 응답을 함께 센다.
+* `BackendDuration`은 스트리밍 생성 전체 시간이다. 첫 토큰 지연이 아니다.
+* Prometheus 규칙 그룹 이름은 `<namePrefix>-platform-alerts`이고 1분마다 평가한다.
+* 인증서 만료 알림
+  * Event Grid 시스템 토픽 `<namePrefix>-kv-events`의 구독 `certificate-expiry`가 Azure Monitor 알림을 만든다.
+  * `CertificateNearExpiry`는 만료 30일 전에 발생한다.
+  * 서빙 인증서 갱신 절차: [05. 인증서 등록](05-serving.md#인증서-등록)
+
+### 임계값 조정
+
+* 매개변수 파일에 값을 추가하고 what-if 확인 후 재배포한다([02. 배포](02-platform-bootstrap.md#배포)).
+
+```bicep
+param alertEmailReceivers = ['platform-oncall@example.com']
+param alertThrottledPer5Minutes = 100
+```
+
+* 조정 근거는 [09. 지연 측정](09-validation.md#지연-측정) 결과와 위 지표 조회 결과로 남긴다.
+
+## 정리
+
+* 대상: 이름을 지정한 리소스 1개
+  * RayJob, RayService
+  * 중단된 게이트웨이 live 검사가 남긴 APIM API, backend, 구독(`ai-live-<8자리 16진수>`)
+  * 데이터 prefix 1개([데이터 삭제](#데이터-삭제))
+* 네임스페이스, 리소스 그룹, 구독을 대상으로 하는 삭제는 없다.
+
+| 형식 | 삭제 대상 | 거부 조건 |
+|------|------|------|
+| `scripts/cleanup.sh <outputs> rayjob <이름> [--dry-run]` | `model-training`의 RayJob | context 불일치, 리소스 없음, 플랫폼 레이블 없음 |
+| `scripts/cleanup.sh <outputs> rayservice <이름> [--dry-run]` | `model-serving`의 RayService | 카탈로그에 공개된 AKS 모델 있음, context 불일치, 리소스 없음, 플랫폼 레이블 없음 |
+| `scripts/cleanup.sh <outputs> apim-live-test <접미사> [--dry-run]` | `ai-live-<접미사>` API, backend, 구독 | 해당 리소스 없음, APIM 조회 실패 |
+| `scripts/cleanup.sh <outputs> data <컨테이너>/<prefix> --delete-data --confirm <컨테이너>/<prefix>` | prefix 아래 blob | [데이터 삭제](#데이터-삭제) 참조 |
+
+* 플랫폼 레이블: `app.kubernetes.io/part-of: ai-platform`. 저장소의 모든 RayJob, RayService 템플릿에 있다.
+* 이름, 접미사, prefix 형식이 맞지 않으면 Azure나 클러스터를 호출하기 전에 종료 코드 2로 끝난다.
+* 클러스터 대상은 AKS 이름과 같은 기존 kube context만 사용한다.
+  * context의 API 서버가 outputs의 AKS와 일치해야 실행한다.
+  * 자격 증명을 가져오거나 context를 바꾸지 않는다. 먼저 `az aks get-credentials`와 kubelogin 변환을 실행한다.
+* `--models`의 기본값은 [config/models.json](../../config/models.json)이다. 공개 여부 판단에 사용한다.
+* 종료 코드: 0 삭제 완료 또는 `--dry-run` 계획 출력, 1 거부 또는 삭제 실패, 2 입력 오류
+
+```bash
+RUN_ID=<run id>
+scripts/cleanup.sh outputs/deployment.json rayjob "$RUN_ID" --dry-run
+scripts/cleanup.sh outputs/deployment.json rayjob "$RUN_ID"
+```
+
+* `--dry-run` 출력 형식: `would run: kubectl delete rayjob <이름> --namespace model-training --context <AKS 이름>`
+* 실제 삭제 출력 형식: `deleted: <실행한 명령>`
+* 거부 출력 형식: `cleanup refused: <사유>`
+* AKS 모델이 공개 중이면 RayService를 삭제하지 않는다. 카탈로그에서 공개를 해제하고 정책을 다시 적용한 뒤 삭제한다([07. 공개 해제와 revision 변경](07-developer-portal.md#공개-해제와-revision-변경)).
+
+## 데이터 삭제
+
+* 허용 prefix
+
+| 컨테이너 | prefix 형식 | 예 |
+|------|------|------|
+| `datasets` | `<데이터셋>/<revision>` | `datasets/viggo/<revision>` |
+| `artifacts` | `training/<실행>`, `evaluation/<실행>` | `artifacts/training/run-1` |
+| `models` | `serving/<revision>` | `models/serving/exp-1` |
+
+* 컨테이너 전체, 상위 prefix, 와일드카드는 거부한다.
+* `--delete-data`와, 대상과 정확히 같은 `--confirm` 값이 모두 있어야 삭제한다.
+* 거부 조건
+  * prefix 아래 blob이 없음
+  * 카탈로그에 공개된 서빙 revision
+  * RayService가 `ai-platform.io/serving-revision` 레이블로 사용 중인 revision
+  * 같은 레이블의 Pod가 `model-serving`에 남아 있는 revision. upgrade 중에는 RayService 레이블이 새 revision을 가리키지만 이전 cluster Pod가 계속 응답한다.
+* 권한: Storage Blob Data Contributor 이상. 삭제는 `az storage blob delete-batch --auth-mode login`으로 실행한다.
+
+```bash
+T=artifacts/training/run-1
+scripts/cleanup.sh outputs/deployment.json data "$T" --delete-data --confirm "$T" --dry-run
+scripts/cleanup.sh outputs/deployment.json data "$T" --delete-data --confirm "$T"
+```
+
+### 이전 버전 삭제
+
+* blob 버전 관리가 켜져 있으므로 삭제한 blob은 이전 버전으로 남고, 명시적으로 지울 때까지 저장 비용이 발생한다.
+* `cleanup.sh`는 이전 버전을 지우지 않는다. 데이터 삭제 시 stderr에 다음 안내를 출력한다.
+  * `note: blob versioning keeps the deleted blobs as previous versions, billed until deleted explicitly; see docs/guides/10-operations-and-cleanup.md`
+* 이전 버전까지 지워야 하면 다음을 실행한다.
+  * 권한: Storage Blob Data Owner. Contributor에는 이전 버전 삭제 권한이 없다.
+  * 지운 버전도 blob soft delete 기간(14일) 동안 보존된 뒤 영구 삭제된다.
+
+```bash
+ACCOUNT=<스토리지 계정 이름> CONTAINER=artifacts PREFIX=training/run-1/
+az storage blob list --account-name "$ACCOUNT" --container-name "$CONTAINER" --prefix "$PREFIX" \
+  --include v --num-results "*" --auth-mode login \
+  --query '[?isCurrentVersion != `true`].[name, versionId]' -o tsv |
+while IFS=$'\t' read -r NAME VERSION; do
+  az storage blob delete --account-name "$ACCOUNT" --container-name "$CONTAINER" \
+    --name "$NAME" --version-id "$VERSION" --auth-mode login
+done
+```
+
+* 근거: [blob 버전 관리](https://learn.microsoft.com/azure/storage/blobs/versioning-overview)
+
+## 데이터 보존
+
+| 리소스 | 설정 | 효과 |
+|------|------|------|
+| Storage | blob 버전 관리 | 덮어쓰기, 삭제 시 이전 버전 보존 |
+| Storage | blob soft delete 14일, 컨테이너 soft delete 14일 | 기간 내 복구 가능 |
+| Key Vault | soft delete 90일, purge protection | 기간 내 영구 삭제 불가 |
+| Container Registry | 보존 정책 30일 | 태그 없는 manifest를 30일 후 삭제 |
+| Log Analytics | `logRetentionInDays`, 기본 30일 | 로그 보존 기간 |
+
+* Storage에는 수명 주기 관리 정책이 없다. 이전 버전 정리는 위 절차로 수행한다.
+
+## 전체 환경 삭제
+
+* 스크립트로 제공하지 않는다. 승인 후 관리자가 직접 실행한다.
+* 리소스 그룹을 삭제하면 AKS, APIM, Foundry, Storage, Key Vault, 모니터링 리소스가 함께 삭제된다.
+
+```bash
+az group delete --name <리소스 그룹>
+```
+
+* 삭제 후 남는 항목
+  * Entra 그룹, API 앱 등록, 클라이언트 앱 등록([01](01-prerequisites.md#권한과-entra-준비), [06](06-model-api.md), [07](07-developer-portal.md)에서 수동 생성)
+  * soft delete된 Key Vault, APIM, Foundry 리소스
+* 리소스 이름은 구독, 리소스 그룹, `namePrefix`로 결정된다. 같은 조합으로 재배포하면 soft delete된 리소스와 이름이 충돌한다.
+
+| 리소스 | 보존 기간 | 같은 이름으로 재배포하려면 |
+|------|------|------|
+| Key Vault | 90일, purge protection | `az keyvault recover --name <이름>`으로 복구. 영구 삭제 불가 |
+| APIM | 48시간 | `az apim deletedservice purge --service-name <이름> --location <지역>` |
+| Foundry | 48시간 | `az cognitiveservices account purge --name <이름> --resource-group <리소스 그룹> --location <지역>` |
+
+* Key Vault를 복구하지 않으려면 다른 `namePrefix` 또는 다른 리소스 그룹으로 배포한다.
+* 근거: [APIM soft delete](https://learn.microsoft.com/azure/api-management/soft-delete), [Foundry 리소스 복구·영구 삭제](https://learn.microsoft.com/azure/ai-services/recover-purge-resources)
+
+## 검증 기록
+
+### 로컬 검증
+
+* `tests/test_cleanup.py`: 39건 통과
+  * dry-run, 검증된 context만 사용, context 불일치·없음 거부, 미등록·레이블 없는 RayJob 거부, 공개 모델 RayService 거부
+  * live 검사 잔여 APIM 리소스 삭제, 미등록 접미사 거부, 조회 실패를 부재로 처리하지 않음
+  * 데이터 삭제 플래그·확인 값 요구, 허용 prefix만 허용, 빈 prefix 거부, 공개·사용 중 revision 거부, 전환 중 이전 Pod가 쓰는 revision 거부
+  * 데이터 삭제와 dry-run 모두 이전 버전 안내 출력
+  * 네임스페이스, 리소스 그룹, 구독 대상 없음
+* 관측·알림 정의 검사
+  * `tests/test_infra_contract.py`: Prometheus·로그 경로, AKS 지표·로그·감사 연결, 기본 알림 범위, 알림 값의 매개변수화
+  * `tests/test_platform_manifests.py`: DCGM 수집, 두 네임스페이스의 Ray PodMonitor, Kueue 토큰 권한, 수집기 Secret 읽기 범위, NetworkPolicy
+* 실행 명령과 전체 결과는 [09. 정적 검증](09-validation.md#정적-검증)에 있다.
+
+### Azure 배포 후 확인할 항목
+
+* 이 문서의 PromQL, KQL은 배포 환경에서 실행하지 않았다. 다음을 확인한다.
+  * Ray가 내보내는 vLLM 히스토그램 이름과 `model_name` 레이블
+  * Kueue 지표 수집 성공(`kueue-controller` 대상 상태)
+  * Prometheus 규칙의 `for` 값(ISO 8601 기간) 적용
+  * Event Grid `MonitorAlert` 대상의 인증서 만료 알림 생성
+  * `AppRequests`에서 `correlation_id`가 기록되는 필드
+
+## 다음 단계
+
+* 검증 절차: [09. 검증](09-validation.md)
+* 전체 구성: [README](../../README.md)

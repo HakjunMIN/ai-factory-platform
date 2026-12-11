@@ -1,0 +1,163 @@
+<!--
+  Rendered by scripts/model_api.py from config/models.json. Do not edit the applied policy in the portal:
+  the next apply replaces it. Expressions use single-quoted attributes so C# string literals keep double quotes.
+-->
+<policies>
+  <inbound>
+    <cors allow-credentials="false" terminate-unmatched-request="true">
+      <allowed-origins>
+${origins}
+      </allowed-origins>
+      <allowed-methods>
+        <method>GET</method>
+        <method>POST</method>
+      </allowed-methods>
+      <allowed-headers>
+        <header>Authorization</header>
+        <header>Content-Type</header>
+        <header>Ocp-Apim-Subscription-Key</header>
+      </allowed-headers>
+      <expose-headers>
+        <header>x-correlation-id</header>
+        <header>Retry-After</header>
+      </expose-headers>
+    </cors>
+    <base />
+    <validate-azure-ad-token tenant-id="${tenant_id}" failed-validation-httpcode="401" failed-validation-error-message="A valid Entra access token for this API is required." output-token-variable-name="caller-token">
+      <audiences>
+        <audience>${audience}</audience>
+      </audiences>
+    </validate-azure-ad-token>
+    <set-variable name="caller-roles" value='@(" " + ((Jwt)context.Variables["caller-token"]).Claims.GetValueOrDefault("roles", "").Replace(",", " ") + " ")' />
+    <set-variable name="caller-is-delegated" value='@(((Jwt)context.Variables["caller-token"]).Claims.ContainsKey("scp"))' />
+    <set-variable name="caller-scopes" value='@(" " + ((Jwt)context.Variables["caller-token"]).Claims.GetValueOrDefault("scp", "").Replace(",", " ") + " ")' />
+    <set-variable name="caller-key" value='@{
+        var claims = ((Jwt)context.Variables["caller-token"]).Claims;
+        var tenant = claims.GetValueOrDefault("tid", "");
+        var objectId = claims.GetValueOrDefault("oid", "");
+        return tenant.Length == 0 || objectId.Length == 0 ? "" : tenant + ":" + objectId;
+    }' />
+    <choose>
+      <when condition='@(((string)context.Variables["caller-key"]).Length == 0)'>
+${unidentified}
+      </when>
+      <when condition='@((bool)context.Variables["caller-is-delegated"] &amp;&amp; !((string)context.Variables["caller-scopes"]).Contains(" Models.Invoke "))'>
+${missing_scope}
+      </when>
+    </choose>
+    <set-variable name="is-model-list" value='@(context.Operation.Method == "GET" &amp;&amp; context.Operation.UrlTemplate == "/v1/models")' />
+    <choose>
+      <when condition='@((bool)context.Variables["is-model-list"])'>
+        <rate-limit-by-key calls="${calls}" renewal-period="60" counter-key='@("models:" + (string)context.Variables["caller-key"])' retry-after-header-name="Retry-After" />
+        <return-response>
+          <set-status code="200" reason="OK" />
+          <set-header name="Content-Type" exists-action="override">
+            <value>application/json</value>
+          </set-header>
+          <set-header name="x-correlation-id" exists-action="override">
+            <value>@(context.RequestId.ToString())</value>
+          </set-header>
+          <set-body>@{
+            var roles = (string)context.Variables["caller-roles"];
+            var data = new JArray();
+${model_list}
+            return new JObject(new JProperty("object", "list"), new JProperty("data", data)).ToString();
+          }</set-body>
+        </return-response>
+      </when>
+    </choose>
+    <set-variable name="requested-model" value='@{
+        try {
+            var model = context.Request.Body.As&lt;JObject&gt;(preserveContent: true)["model"];
+            return model != null &amp;&amp; model.Type == JTokenType.String ? (string)model : "";
+        } catch {
+            return "";
+        }
+    }' />
+    <set-variable name="request-streams" value='@{
+        try {
+            var stream = context.Request.Body.As&lt;JObject&gt;(preserveContent: true)["stream"];
+            return stream != null &amp;&amp; stream.Type == JTokenType.Boolean &amp;&amp; (bool)stream;
+        } catch {
+            return false;
+        }
+    }' />
+    <set-variable name="request-uses-tools" value='@{
+        try {
+            var body = context.Request.Body.As&lt;JObject&gt;(preserveContent: true);
+            return new[] { "tools", "tool_choice", "functions", "function_call" }.Any(name =>
+                body[name] != null &amp;&amp; body[name].Type != JTokenType.Null &amp;&amp;
+                !(body[name].Type == JTokenType.Array &amp;&amp; !body[name].HasValues));
+        } catch {
+            return false;
+        }
+    }' />
+    <choose>
+      <when condition='@(((string)context.Variables["requested-model"]).Length == 0)'>
+${missing_model}
+      </when>
+${routes}
+      <otherwise>
+${unknown_model}
+      </otherwise>
+    </choose>
+    <choose>
+      <when condition='@(!((string)context.Variables["caller-roles"]).Contains(" " + (string)context.Variables["model-role"] + " "))'>
+${forbidden_model}
+      </when>
+      <when condition='@(!(bool)context.Variables["model-streaming"] &amp;&amp; (bool)context.Variables["request-streams"])'>
+${streaming_unsupported}
+      </when>
+      <when condition='@(!(bool)context.Variables["model-tools"] &amp;&amp; (bool)context.Variables["request-uses-tools"])'>
+${tools_unsupported}
+      </when>
+    </choose>
+    <rate-limit-by-key calls="${calls}" renewal-period="60" counter-key='@((string)context.Variables["requested-model"] + ":" + (string)context.Variables["caller-key"])' retry-after-header-name="Retry-After" />
+    <set-body>@{
+        var body = context.Request.Body.As&lt;JObject&gt;(preserveContent: true);
+        body["model"] = (string)context.Variables["backend-model"];
+        return body.ToString();
+    }</set-body>
+    <set-header name="Authorization" exists-action="delete" />
+    <set-header name="Ocp-Apim-Subscription-Key" exists-action="delete" />
+    <set-header name="x-correlation-id" exists-action="override">
+      <value>@(context.RequestId.ToString())</value>
+    </set-header>
+    <rewrite-uri template="/chat/completions" copy-unmatched-params="false" />
+    <choose>
+      <when condition='@((string)context.Variables["model-backend"] == "foundry")'>
+        <set-backend-service backend-id="${foundry_backend}" />
+        <authentication-managed-identity resource="https://cognitiveservices.azure.com" />
+      </when>
+      <when condition='@((string)context.Variables["model-backend"] == "aks")'>
+        <set-backend-service backend-id="${aks_backend}" />
+      </when>
+      <otherwise>
+${unknown_backend}
+      </otherwise>
+    </choose>
+  </inbound>
+  <backend>
+    <forward-request timeout="240" buffer-response="false" fail-on-error-status-code="false" />
+  </backend>
+  <outbound>
+    <base />
+    <set-header name="x-correlation-id" exists-action="override">
+      <value>@(context.RequestId.ToString())</value>
+    </set-header>
+  </outbound>
+  <on-error>
+    <base />
+    <set-header name="x-correlation-id" exists-action="override">
+      <value>@(context.RequestId.ToString())</value>
+    </set-header>
+    <choose>
+      <when condition='@(context.LastError.Reason == "Timeout")'>
+${backend_timeout}
+      </when>
+      <when condition='@(context.LastError.Reason == "BackendConnectionFailure")'>
+${backend_unavailable}
+      </when>
+    </choose>
+  </on-error>
+</policies>

@@ -1,0 +1,152 @@
+openapi: 3.0.3
+info:
+  title: AI Factory Model API
+  version: "1.0"
+  description: >-
+    OpenAI-compatible model API. Choose a model with the `model` alias from `GET /v1/models`; aliases hide
+    whether Microsoft Foundry or the AKS serving platform answers. Every call needs an Entra access token
+    and an APIM subscription key. Errors return `{"error": {"code", "message", "correlation_id"}}` and the
+    `x-correlation-id` header.
+# No servers block: APIM import turns servers[0] into the API serviceUrl, which would be a default backend.
+paths:
+  /v1/models:
+    get:
+      operationId: listModels
+      summary: List the model aliases the caller may use
+      responses:
+        "200":
+          description: Models the caller holds the app role for.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelList"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /v1/chat/completions:
+    post:
+      operationId: createChatCompletion
+      summary: Create a chat completion with a published model alias
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatCompletionRequest"
+            example:
+              model: qwen-finetuned
+              messages:
+                - role: user
+                  content: Summarize the platform in one sentence.
+      responses:
+        "200":
+          description: >-
+            A chat completion, or with `stream: true` a `text/event-stream` of chunks ending with `data: [DONE]`.
+          content:
+            application/json:
+              schema:
+                type: object
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "502":
+          $ref: "#/components/responses/Error"
+        "504":
+          $ref: "#/components/responses/Error"
+security:
+  - entra: []
+    subscriptionKey: []
+components:
+  securitySchemes:
+    entra:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    subscriptionKey:
+      type: apiKey
+      in: header
+      name: Ocp-Apim-Subscription-Key
+  responses:
+    Error:
+      description: Error with a correlation id.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    RateLimited:
+      description: Per-model, per-caller call limit reached; retry after the Retry-After seconds.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+  schemas:
+    ModelList:
+      type: object
+      properties:
+        object:
+          type: string
+          enum: [list]
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              object:
+                type: string
+              owned_by:
+                type: string
+              capabilities:
+                type: object
+                properties:
+                  chat:
+                    type: boolean
+                  streaming:
+                    type: boolean
+                  tools:
+                    type: boolean
+    ChatCompletionRequest:
+      type: object
+      required: [model, messages]
+      properties:
+        model:
+          type: string
+          description: Alias from GET /v1/models.
+        messages:
+          type: array
+          items:
+            type: object
+        stream:
+          type: boolean
+        tools:
+          type: array
+          description: Only for models whose capabilities.tools is true.
+          items:
+            type: object
+      additionalProperties: true
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            correlation_id:
+              type: string

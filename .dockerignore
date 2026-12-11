@@ -1,0 +1,11 @@
+# Allowlist build context: only sample code reaches image builds.
+**
+!samples/common/
+!samples/training/
+!samples/evaluation/
+!samples/serving/
+**/__pycache__
+**/*.pyc
+**/.env*
+**/*.pem
+**/*.key

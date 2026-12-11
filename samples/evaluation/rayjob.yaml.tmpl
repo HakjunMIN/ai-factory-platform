@@ -1,0 +1,159 @@
+# Evaluates a LoRA training run and exports the merged model as models/serving/<EXPORT_ID>.
+# Render and submit with samples/evaluation/submit.sh; placeholders are filled by scripts/render.py.
+# The job runs through the training ClusterQueue, so exports and training share one GPU quota.
+# Only the GPU worker carries the train-workload identity; the head runs the driver without storage access.
+apiVersion: ray.io/v1
+kind: RayJob
+metadata:
+  name: ${EXPORT_ID}
+  namespace: model-training
+  labels:
+    kueue.x-k8s.io/queue-name: training
+    app.kubernetes.io/part-of: ai-platform
+    app.kubernetes.io/component: model-export
+spec:
+  suspend: true
+  shutdownAfterJobFinishes: true
+  ttlSecondsAfterFinished: 300
+  backoffLimit: 0
+  entrypoint: python3 -m samples.evaluation.export_model
+  submitterPodTemplate:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      nodeSelector:
+        workload: cpu
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ray-job-submitter
+          image: ${INFERENCE_IMAGE}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+  rayClusterSpec:
+    rayVersion: "2.55.1"
+    enableInTreeAutoscaling: false
+    headGroupSpec:
+      rayStartParams:
+        num-cpus: "0"
+        dashboard-host: 0.0.0.0
+        disable-usage-stats: "true"
+      template:
+        spec:
+          automountServiceAccountToken: false
+          nodeSelector:
+            workload: cpu
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: ray-head
+              image: ${INFERENCE_IMAGE}
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: EXPORT_ID
+                  value: ${EXPORT_ID}
+                - name: TRAINING_RUN_ID
+                  value: ${TRAINING_RUN_ID}
+                - name: INFERENCE_IMAGE
+                  value: ${INFERENCE_IMAGE}
+                - name: AZURE_STORAGE_ACCOUNT_NAME
+                  value: ${AZURE_STORAGE_ACCOUNT_NAME}
+              ports:
+                - containerPort: 6379
+                  name: gcs-server
+                - containerPort: 8265
+                  name: dashboard
+                - containerPort: 10001
+                  name: client
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: 8Gi
+                limits:
+                  cpu: "2"
+                  memory: 8Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: work
+                  mountPath: /tmp/ai-platform
+          volumes:
+            - name: work
+              emptyDir: {}
+    workerGroupSpecs:
+      - groupName: gpu-worker
+        replicas: 1
+        minReplicas: 1
+        maxReplicas: 1
+        rayStartParams:
+          num-gpus: "1"
+        template:
+          metadata:
+            labels:
+              azure.workload.identity/use: "true"
+          spec:
+            serviceAccountName: train-workload
+            nodeSelector:
+              workload: training
+            tolerations:
+              - key: workload
+                operator: Equal
+                value: training
+                effect: NoSchedule
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 65532
+              runAsGroup: 65532
+              fsGroup: 65532
+              seccompProfile:
+                type: RuntimeDefault
+            containers:
+              - name: ray-worker
+                image: ${INFERENCE_IMAGE}
+                imagePullPolicy: IfNotPresent
+                # Base model, merged model and caches (about 50 GB for a 7B model) live in the work emptyDir.
+                resources:
+                  requests:
+                    cpu: "20"
+                    memory: 180Gi
+                    nvidia.com/gpu: "1"
+                  limits:
+                    cpu: "20"
+                    memory: 180Gi
+                    nvidia.com/gpu: "1"
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop: [ALL]
+                volumeMounts:
+                  - name: work
+                    mountPath: /tmp/ai-platform
+                  - name: shm
+                    mountPath: /dev/shm
+            volumes:
+              - name: work
+                emptyDir: {}
+              - name: shm
+                emptyDir:
+                  medium: Memory

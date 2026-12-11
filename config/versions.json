@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "kuberayChart": "1.6.1",
+  "kueueChart": "0.17.1",
+  "ray": "2.55.1",
+  "python": "3.12",
+  "cuda": "13.0",
+  "torchCuda": "12.8",
+  "torch": "2.10.0",
+  "torchvision": "0.25.0",
+  "torchaudio": "2.10.0",
+  "vllm": "0.18.0",
+  "llamaFactory": "0.9.4",
+  "transformers": "4.57.1",
+  "trainingBaseImage": "mcr.microsoft.com/aks/ai-runtime/ray@sha256:34af29dc0eeccb05269241c1753c48d4aa41eb5d5f67e9865c550e2a6c1889bc",
+  "servingBaseImage": "mcr.microsoft.com/aks/ai-runtime/ray@sha256:34af29dc0eeccb05269241c1753c48d4aa41eb5d5f67e9865c550e2a6c1889bc",
+  "platform": "linux/amd64",
+  "verification": {
+    "officialSampleAndReleases": true,
+    "baseImageDigestResolved": true,
+    "dependencyResolution": true,
+    "containerBuild": false,
+    "gpuExecution": false
+  },
+  "sources": [
+    "https://github.com/Azure/AKS/blob/master/examples/kueue-and-ray-on-aks/1-infrastructure/terraform/variables.tf",
+    "https://github.com/ray-project/ray/blob/ray-2.55.1/python/requirements/llm/llm-requirements.txt",
+    "https://pypi.org/pypi/vllm/0.18.0/json",
+    "https://pypi.org/pypi/llamafactory/0.9.4/json",
+    "https://pypi.org/pypi/transformers/4.57.1/json",
+    "https://mcr.microsoft.com/v2/aks/ai-runtime/ray/manifests/sha256:34af29dc0eeccb05269241c1753c48d4aa41eb5d5f67e9865c550e2a6c1889bc"
+  ]
+}
