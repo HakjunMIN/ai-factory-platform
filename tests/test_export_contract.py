@@ -532,3 +532,13 @@ def test_inference_lock_includes_boto3_for_ray_serve_llm():
     pins = lock(ROOT / "samples/serving/requirements.txt")
     assert {"boto3", "botocore"} <= set(pins)
     assert "\nboto3==" in (ROOT / "samples/serving/requirements.in").read_text()
+
+
+def test_inference_lock_keeps_the_fastapi_ray_serve_llm_is_tested_with():
+    # serve.ingress pickles the OpenAI app after include_router; FastAPI 0.165.1 with Starlette 1.10.0 adds a router
+    # holding a threading.Lock and the app fails with "Failed to serialize the ASGI app". Ray 2.55.1 locks vLLM 0.18.0
+    # with FastAPI 0.121.0 and Starlette 0.49.1.
+    pins = lock(ROOT / "samples/serving/requirements.txt")
+    assert (pins["fastapi"], pins["starlette"]) == ("0.121.0", "0.49.1")
+    compile_input = (ROOT / "samples/serving/requirements.in").read_text()
+    assert "\nfastapi==0.121.0\n" in compile_input and "\nstarlette==0.49.1\n" in compile_input
