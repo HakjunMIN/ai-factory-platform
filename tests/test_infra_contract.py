@@ -87,6 +87,21 @@ def test_serving_record_rejects_ip_outside_aks_subnet():
     assert "fail('privateServingIp" in address
 
 
+def test_templates_do_not_redeclare_deployed_resources_as_existing():
+    # ARM rejects a symbolic-name template whose existing reference resolves to the same resource as a deployed one
+    # ("defined multiple times"); what-if does not report it, only the deployment does.
+    templates = [compiled()] + [
+        resource["properties"]["template"]
+        for resource in resources(compiled())
+        if resource["type"] == "Microsoft.Resources/deployments"
+    ]
+    for template in templates:
+        items = template.get("resources", [])
+        items = list(items.values() if isinstance(items, dict) else items)
+        deployed = {item["type"] for item in items if not item.get("existing")}
+        assert not [item["type"] for item in items if item.get("existing") and item["type"] in deployed]
+
+
 def test_no_credentials_in_outputs():
     template = compiled()
     templates = [template] + [
@@ -196,12 +211,14 @@ def test_node_pools_isolate_training_and_serving():
         assert "enableGpu" in pool["condition"]
         assert pool["properties"]["nodeTaints"] == [f"workload={workload}:NoSchedule"]
         assert literal(aks, pool["properties"]["gpuProfile"]) == {"driver": "Install", "nvidia": {"managementMode": "Managed"}}
-        assert literal(aks, pool["properties"]["upgradeSettings"])["maxSurge"] == "0"
+        # AKS rejects maxUnavailable on Spot pools and has no surge nodes for them, so only regular pools set it.
+        assert pool["properties"]["upgradeSettings"] == "[if(equals(parameters('gpuPriority'), 'Spot'), null(), variables('gpuUpgrade'))]"
         assert pool["properties"]["enableAutoScaling"] is True
         # Evicted Spot nodes are deleted, so they never hold quota; -1 caps the price at the regular rate.
         assert pool["properties"]["scaleSetPriority"] == "[parameters('gpuPriority')]"
         assert pool["properties"]["scaleSetEvictionPolicy"] == "[if(equals(parameters('gpuPriority'), 'Spot'), 'Delete', null())]"
         assert pool["properties"]["spotMaxPrice"] == "[if(equals(parameters('gpuPriority'), 'Spot'), -1, null())]"
+    assert aks["variables"]["gpuUpgrade"] == {"maxSurge": "0", "maxUnavailable": "1"}
     assert pools["training"]["properties"]["minCount"] == 0
     assert pools["serving"]["properties"]["count"] == pools["serving"]["properties"]["minCount"] == "[parameters('serveMinCount')]"
     parameters = compiled()["parameters"]
@@ -326,9 +343,19 @@ def test_portal_shows_the_model_product_only_to_signed_in_developers():
     apim = module("apim")
     (group,) = of_type(apim, "Microsoft.ApiManagement/service/products/groups")
     assert child_name(group) == "developers"
-    (signin,) = of_type(apim, "Microsoft.ApiManagement/service/portalsettings")
-    assert child_name(signin) == "signin"
-    assert signin["properties"] == {"enabled": True}
+    # StandardV2 rejects the legacy portalsettings API (MethodNotAllowedInPricingTier).
+    assert of_type(apim, "Microsoft.ApiManagement/service/portalsettings") == []
+    (config,) = of_type(apim, "Microsoft.ApiManagement/service/portalconfigs")
+    assert child_name(config) == "default"
+    # PUT replaces the whole portal configuration, so every other setting is pinned to the service default.
+    assert config["properties"] == {
+        "enableBasicAuth": False,
+        "signin": {"require": True},
+        "signup": {"termsOfService": {"requireConsent": False}},
+        "delegation": {"delegateRegistration": False, "delegateSubscription": False},
+        "cors": {"allowedOrigins": []},
+        "csp": {"mode": "disabled", "allowedSources": [], "reportUri": []},
+    }
 
 
 def test_test_console_authorization_server_is_an_operator_input():

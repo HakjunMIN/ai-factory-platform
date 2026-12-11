@@ -101,7 +101,7 @@ scripts/validate.sh
 
 ```text
 check     status   detail
-unit      PASS     477 passed
+unit      PASS     480 passed
 bicep     PASS     infra/main.bicep, infra/parameters/example.bicepparam, infra/parameters/validation-spot.bicepparam
 checkov   PASS     97 passed, 15 accepted findings (docs/guides/01-prerequisites.md)
 live      NOT RUN  needs approval and a deployment: --live --context <outputs.json>
@@ -130,8 +130,8 @@ scripts/preflight.sh --resource-group <rg> --params infra/parameters/example.bic
 | `apim.sku` | 리전의 APIM Standard v2 제공 | 목록에 없으면 UNVERIFIED |
 | `sku.*`, `quota.*` | 노드 풀 VM 크기 제한, 리전·패밀리 vCPU 잔여량. Spot GPU 풀은 `quota.lowPriorityCores` | 조회 실패 시 UNVERIFIED |
 | `network.operator` | `operatorIpRanges`가 공용 IPv4 CIDR인지. 비어 있으면 N/A | 해당 없음 |
-| `foundry.model`, `foundry.quota` | Foundry 모델 버전·SKU, 잔여 quota | 조회 실패 시 UNVERIFIED |
-| `dns.hostname`, `dns.zones` | 서빙 호스트 이름 형식, 기존 Private DNS 영역 충돌 | 조회 실패 시 UNVERIFIED |
+| `foundry.model`, `foundry.quota` | Foundry 모델 버전·SKU, 잔여 quota. quota 이름에서 모델 이름의 하이픈이 빠진 항목(예: `OpenAI.Standard.gpt4.1-mini`)도 찾는다 | 조회 실패 시 UNVERIFIED |
+| `dns.hostname`, `dns.zones` | 서빙 호스트 이름 형식, 기존 Private DNS 영역 충돌. `operatorIpRanges`를 지정하면 관리 네트워크가 없으므로 `dns.zones`는 N/A | 조회 실패 시 UNVERIFIED |
 | `certificate*` | SAN, 체인, 유효 기간. 30일 이내 만료는 FAIL | 인증서 미지정 시 UNVERIFIED |
 
 * `--certificate`는 PEM 인증서와 체인이다. Key Vault에 등록하는 PFX에서 개인 키 없이 추출한다.
@@ -278,7 +278,7 @@ Baseline from this client, prompt and load; not an SLO.
 
 ### 로컬 검증
 
-* `scripts/validate.sh`: unit 477건 통과, bicep PASS(매개변수 파일 2개 포함), checkov 97건 통과와 허용 항목 15건, live NOT RUN, 종료 코드 0
+* `scripts/validate.sh`: unit 480건 통과, bicep PASS(매개변수 파일 2개 포함), checkov 97건 통과와 허용 항목 15건, live NOT RUN, 종료 코드 0
 * live 테스트 수집 확인: `pytest tests/live -rs`에서 20건 모두 "not executed" skip
   * 게이트웨이 11건, 격리 8건(매개변수 포함), 학습-서빙 1건
   * `--run-live`만 지정하면 종료 코드 4, `--context` 요구 메시지

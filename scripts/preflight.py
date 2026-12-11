@@ -369,7 +369,10 @@ def check_foundry(report: Report, azure: Azure, params: dict, location: str) -> 
         report.add("foundry.quota", "UNVERIFIED", usage)
         return
     key = f"{model_format}.{sku}.{name}".lower()
-    entry = next((item for item in usage if item.get("name", {}).get("value", "").lower() == key), None)
+    entries = {item.get("name", {}).get("value", "").lower(): item for item in usage}
+    # Some quota names drop hyphens from the model name, for example OpenAI.Standard.gpt4.1-mini.
+    entry = entries.get(key) or next((item for value, item in entries.items()
+                                      if value.replace("-", "") == key.replace("-", "")), None)
     if entry is None:
         report.add("foundry.quota", "UNVERIFIED", f"no usage entry {model_format}.{sku}.{name} in {location}")
         return
@@ -637,7 +640,10 @@ def main(argv=None, *, runner: Runner = run, which=shutil.which, resolve=resolve
             check_foundry(report, azure, params, location)
         check_hostname(report, params.get("privateServingHostname", ""))
         check_operator_ranges(report, params)
-        if signed_in:
+        if params.get("operatorIpRanges"):
+            report.add("dns.zones", "N/A", "operatorIpRanges is set: no management network uses private DNS; "
+                       "new zones link only to the platform VNet")
+        elif signed_in:
             check_zones(report, azure, params.get("privateServingHostname", ""), group)
         check_certificate(report, args.certificate, params, now, public_roots)
     if params is not None or context is not None:

@@ -160,11 +160,33 @@ resource modelProductDevelopers 'Microsoft.ApiManagement/service/products/groups
   name: 'developers'
 }
 
-resource portalSignin 'Microsoft.ApiManagement/service/portalsettings@2024-05-01' = {
+// v2 tiers reject the legacy portalsettings API; portalconfigs is the replacement. A PUT replaces the whole
+// configuration, so every other setting is stated at its service default.
+resource portalConfig 'Microsoft.ApiManagement/service/portalconfigs@2024-05-01' = {
   parent: apim
-  name: 'signin'
+  name: 'default'
   properties: {
-    enabled: true
+    enableBasicAuth: false
+    signin: {
+      require: true
+    }
+    signup: {
+      termsOfService: {
+        requireConsent: false
+      }
+    }
+    delegation: {
+      delegateRegistration: false
+      delegateSubscription: false
+    }
+    cors: {
+      allowedOrigins: []
+    }
+    csp: {
+      mode: 'disabled'
+      allowedSources: []
+      reportUri: []
+    }
   }
 }
 

@@ -58,6 +58,7 @@ description: 사설 AKS 클러스터, 학습·서빙 노드 풀 분리, KubeRay�
 * AKS가 NVIDIA 드라이버, device plugin, DCGM exporter를 설치하고 업그레이드한다. 별도 GPU Operator를 설치하지 않는다.
 * 두 설정은 노드 풀 생성 후 변경할 수 없다. 변경하려면 새 노드 풀을 만들고 workload를 이전한다.
 * GPU 풀 업그레이드는 `maxSurge: 0`, `maxUnavailable: 1`이다. 추가 GPU quota 없이 1노드씩 교체한다. 업그레이드 중 가용 GPU가 1개 줄어든다.
+* Spot GPU 풀(`gpuPriority: Spot`)은 `upgradeSettings`를 지정하지 않는다. AKS는 Spot 풀의 `maxUnavailable`을 거부하고 Spot 풀 업그레이드에 surge 노드를 쓰지 않는다([공식 문서](https://learn.microsoft.com/azure/aks/spot-node-pool#upgrade-a-spot-node-pool)).
 
 ### Identity
 

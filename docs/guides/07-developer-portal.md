@@ -25,7 +25,7 @@ description: 준비 상태를 확인한 모델만 공개하고, Entra 로그인 
 | 포털 활성화 | Bicep | `developerPortalStatus: Enabled`. 활성화만으로 공개되지 않는다. |
 | Product `ai-models` 공개 상태 | Bicep 매개변수 `modelApiProductPublished` | 기본 `false`. 환경 변수 `MODEL_API_PRODUCT_PUBLISHED=true`로 재배포해 공개 |
 | Product 표시 그룹 | Bicep | `developers` 그룹만 연결. `guests`(익명 사용자)에게는 표시하지 않는다. |
-| 익명 사용자 로그인 이동 | Bicep | `portalsettings/signin` 사용. 로그인하지 않은 사용자를 로그인 페이지로 보낸다. |
+| 익명 사용자 로그인 이동 | Bicep | `portalconfigs/default`의 `signin.require: true` 사용. 로그인하지 않은 사용자를 로그인 페이지로 보낸다. StandardV2는 이전 `portalsettings/signin` API를 거부한다(`MethodNotAllowedInPricingTier`). |
 | 테스트 콘솔 OAuth 서버 연결 | Bicep 매개변수 `testConsoleAuthorizationServer` | 수동 생성한 OAuth 서버를 이름으로 API에 연결. 기본값 빈 문자열은 연결 없음 |
 | 포털 Entra identity provider | 수동 | Bicep에 선언하지 않는다. 재배포가 설정을 바꾸지 않는다. |
 | 테스트 콘솔 OAuth 서버 | 수동 | client secret을 포함하므로 저장소와 Bicep에 두지 않는다. |
@@ -110,7 +110,8 @@ az rest --method POST \
    * Azure portal > APIM > Developer portal > Portal overview에서 Microsoft Entra ID 로그인을 사용 설정한다.
    * 허용 tenant는 이 조직 tenant 하나만 지정한다.
 2. Developer portal > Identities에서 Username and password를 삭제한다. 이메일 기반 로컬 가입과 로그인을 막는다.
-3. 익명 사용자의 로그인 페이지 이동은 Bicep이 설정한다(`portalsettings/signin`). 별도 작업이 없다.
+3. 익명 사용자의 로그인 페이지 이동은 Bicep이 설정한다(`portalconfigs/default`의 `signin.require`). Azure portal의 Developer portal > Identities > Settings > **Redirect anonymous users to sign-in page**와 같은 설정이다. 별도 작업이 없다.
+   * 이 리소스는 PUT 시 포털 구성 전체를 교체한다. Bicep은 기본 인증 비활성(`enableBasicAuth: false`), 위임 비활성, CORS와 CSP 비활성 값을 함께 선언한다. Azure portal에서 이 값을 바꾸면 다음 재배포에서 되돌아간다.
 4. Product 표시 확인: Products > `ai-models` > Access control에 `Developers`만 있고 `Guests`가 없어야 한다.
 5. 기본 Product(Starter, Unlimited)와 Echo API가 있으면 `model-api`가 포함되지 않았음을 확인한다. 사용하지 않으면 삭제한다.
 
@@ -293,7 +294,7 @@ az rest --method put \
 ### Azure 배포 후 확인할 항목
 
 * 위 live 확인 항목 전체
-* StandardV2에서 `portalsettings/signin` 배포 성공 여부
+* StandardV2 전체 배포에서 `portalconfigs/default` 적용 결과. 이전 `portalsettings/signin`은 `MethodNotAllowedInPricingTier`로 실패했고, `portalconfigs/default` 단독 배포는 성공했다(japaneast).
 * 존재하지 않는 OAuth 서버 이름을 매개변수로 넣었을 때 배포 검증 동작
 * 처음 Entra 로그인 사용자의 계정 생성 동작(`signup` 설정 미변경 상태)
 * CLI의 `portalRevisions` 게시가 Azure portal의 Publish와 같은 결과인지

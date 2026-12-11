@@ -39,7 +39,6 @@ var privateDnsZoneNames = {
   openai: 'privatelink.openai.azure.com'
   cognitiveServices: 'privatelink.cognitiveservices.azure.com'
   aiServices: 'privatelink.services.ai.azure.com'
-  serving: servingZoneName
 }
 
 // The serving gateway's internal load balancer keeps floating IP, so packets reach the nodes addressed to the
@@ -198,8 +197,24 @@ resource zoneLinks 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2024-0
   }
 }]
 
-resource servingZone 'Microsoft.Network/privateDnsZones@2024-06-01' existing = {
+// Deployed on its own: an existing reference to a zone from the loop above fails ARM validation as a duplicate.
+resource servingZone 'Microsoft.Network/privateDnsZones@2024-06-01' = {
   name: servingZoneName
+  location: 'global'
+  tags: tags
+}
+
+resource servingZoneLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2024-06-01' = {
+  parent: servingZone
+  name: '${namePrefix}-vnet-link'
+  location: 'global'
+  tags: tags
+  properties: {
+    registrationEnabled: false
+    virtualNetwork: {
+      id: vnet.id
+    }
+  }
 }
 
 resource servingRecord 'Microsoft.Network/privateDnsZones/A@2024-06-01' = {
@@ -213,9 +228,6 @@ resource servingRecord 'Microsoft.Network/privateDnsZones/A@2024-06-01' = {
       }
     ]
   }
-  dependsOn: [
-    zones
-  ]
 }
 
 output vnetId string = vnet.id

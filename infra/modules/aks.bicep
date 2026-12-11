@@ -71,7 +71,8 @@ var managedGpu = {
   }
 }
 
-// GPU pools replace nodes one at a time instead of surging, so upgrades never need extra GPU quota.
+// Regular GPU pools replace nodes one at a time instead of surging, so upgrades never need extra GPU quota.
+// Spot pools have no surge nodes and AKS rejects maxUnavailable on them, so they keep the service default.
 var gpuUpgrade = {
   maxSurge: '0'
   maxUnavailable: '1'
@@ -272,7 +273,7 @@ resource trainPool 'Microsoft.ContainerService/managedClusters/agentPools@2026-0
     gpuProfile: managedGpu
     vnetSubnetID: subnetId
     availabilityZones: gpuAvailabilityZones
-    upgradeSettings: gpuUpgrade
+    upgradeSettings: gpuPriority == 'Spot' ? null : gpuUpgrade
   }
 }
 
@@ -306,7 +307,7 @@ resource servePool 'Microsoft.ContainerService/managedClusters/agentPools@2026-0
     gpuProfile: managedGpu
     vnetSubnetID: subnetId
     availabilityZones: gpuAvailabilityZones
-    upgradeSettings: gpuUpgrade
+    upgradeSettings: gpuPriority == 'Spot' ? null : gpuUpgrade
   }
 }
 

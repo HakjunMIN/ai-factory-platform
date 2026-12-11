@@ -384,6 +384,18 @@ def test_foundry_capacity_above_remaining_quota_fails():
     assert "50" in rows["foundry.quota"][1] and "20" in rows["foundry.quota"][1]
 
 
+def test_foundry_quota_matches_usage_name_without_model_hyphen():
+    model = {"kind": "OpenAI", "model": {"format": "OpenAI", "name": "gpt-4.1-mini", "version": "2025-04-14",
+                                         "skus": [{"name": "Standard"}]}}
+    usages = [usage("OpenAI.GlobalBatch.gpt-4.1-mini", 0, 1000000), usage("OpenAI.Standard.gpt4.1-mini", 4990, 5000)]
+    runner = Fake(respond("az cognitiveservices model list", value=[model]),
+                  respond("az cognitiveservices usage list", value=usages),
+                  params=build_params(**{**FOUNDRY, "foundryModelName": "gpt-4.1-mini",
+                                         "foundryModelVersion": "2025-04-14", "foundryDeploymentSkuName": "Standard"}))
+    _, rows, _, _ = run(runner=runner)
+    assert rows["foundry.quota"] == ("FAIL", "capacity 50 requested, 10 available")
+
+
 def test_missing_certificate_is_unverified():
     code, rows, _, _ = run()
     assert rows["certificate"][0] == "UNVERIFIED"
@@ -450,6 +462,15 @@ def test_existing_platform_dns_zone_in_another_resource_group_is_unverified():
     _, rows, _, _ = run(runner=Fake(respond("az network private-dns zone list", value=zones)))
     assert rows["dns.zones"][0] == "UNVERIFIED"
     assert "rg-hub-dns" in rows["dns.zones"][1] and "rg-ai" not in rows["dns.zones"][1]
+
+
+def test_existing_dns_zones_do_not_apply_without_a_management_network():
+    zones = [{"name": "privatelink.azurecr.io", "resourceGroup": "rg-hub-dns"}]
+    runner = Fake(respond("az network private-dns zone list", value=zones),
+                  params=build_params(operatorIpRanges=OPERATOR_RANGES))
+    _, rows, _, _ = run(runner=runner)
+    assert rows["dns.zones"][0] == "N/A"
+    assert "operatorIpRanges" in rows["dns.zones"][1]
 
 
 def test_private_profile_has_no_operator_ranges():
