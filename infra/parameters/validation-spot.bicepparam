@@ -22,6 +22,10 @@ param privateServingIp = '10.40.3.250'
 param apimPublisherEmail = readEnvironmentVariable('APIM_PUBLISHER_EMAIL')
 param apimPublisherName = readEnvironmentVariable('APIM_PUBLISHER_NAME', 'AI Platform Team')
 param privateServingCaThumbprint = readEnvironmentVariable('PRIVATE_SERVING_CA_THUMBPRINT', '')
+// Developer portal: publish the product after the first alias is published; the authorization server is created
+// manually. See docs/guides/07-developer-portal.md.
+param modelApiProductPublished = bool(readEnvironmentVariable('MODEL_API_PRODUCT_PUBLISHED', 'false'))
+param testConsoleAuthorizationServer = readEnvironmentVariable('TEST_CONSOLE_AUTHORIZATION_SERVER', '')
 
 param aksAdminGroupObjectId = readEnvironmentVariable('AKS_ADMIN_GROUP_OBJECT_ID')
 param modelDeveloperGroupObjectId = readEnvironmentVariable('MODEL_DEVELOPER_GROUP_OBJECT_ID')

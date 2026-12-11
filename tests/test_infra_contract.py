@@ -474,6 +474,15 @@ def test_validation_profile_reads_every_operator_range():
     assert built_parameters("example.bicepparam", EXAMPLE_ENV)["operatorIpRanges"] == []
 
 
+@pytest.mark.parametrize(("file_name", "env"), [("example.bicepparam", EXAMPLE_ENV), ("validation-spot.bicepparam", VALIDATION_ENV)])
+def test_parameter_files_read_the_developer_portal_inputs(file_name, env):
+    portal = {"MODEL_API_PRODUCT_PUBLISHED": "true", "TEST_CONSOLE_AUTHORIZATION_SERVER": "ai-platform-entra"}
+    values = built_parameters(file_name, {**env, **portal})
+    assert (values["modelApiProductPublished"], values["testConsoleAuthorizationServer"]) == (True, "ai-platform-entra")
+    defaults = built_parameters(file_name, env)
+    assert (defaults["modelApiProductPublished"], defaults["testConsoleAuthorizationServer"]) == (False, "")
+
+
 def by_name_fragment(items, fragment):
     (match,) = [item for item in items if fragment in json.dumps(item["name"])]
     return match

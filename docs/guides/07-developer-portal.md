@@ -9,7 +9,7 @@ description: 준비 상태를 확인한 모델만 공개하고, Entra 로그인 
 * 범위
   * 모델 공개: [publish_model.py](../../scripts/publish_model.py)
   * 인프라: [apim.bicep](../../infra/modules/apim.bicep)의 Product 공개 상태, Product 표시 그룹, 익명 사용자 로그인 이동, 테스트 콘솔 OAuth 서버 연결
-  * 매개변수: [example.bicepparam](../../infra/parameters/example.bicepparam)의 `MODEL_API_PRODUCT_PUBLISHED`, `TEST_CONSOLE_AUTHORIZATION_SERVER`
+  * 매개변수: [example.bicepparam](../../infra/parameters/example.bicepparam)과 [validation-spot.bicepparam](../../infra/parameters/validation-spot.bicepparam)의 `MODEL_API_PRODUCT_PUBLISHED`, `TEST_CONSOLE_AUTHORIZATION_SERVER`
   * 수동 작업: 포털 Entra identity provider, 테스트 콘솔 OAuth 서버 생성, 포털 페이지와 메뉴, 포털 게시, 구독 승인
 * 현재 상태: 단위 테스트, Bicep 컴파일, Checkov까지 검증했다. 모델 공개, 포털 구성과 게시, live 검증은 승인 전 수행하지 않는다.
 * 선행 조건
@@ -136,7 +136,7 @@ az apim product api list --resource-group "$RG" --service-name "$APIM_NAME" --pr
    | Client registration page URL | `http://localhost`(사용하지 않는 필수 값) |
    | Authorization grant types | Authorization code만 선택 |
    | Authorization endpoint URL | `https://login.microsoftonline.com/<tenant ID>/oauth2/v2.0/authorize` |
-   | Authorization request method | POST |
+   | Authorization request method | POST 추가 선택. GET은 필수로 항상 포함된다. ARM·`az rest`로 만들면 `["GET", "POST"]`이고 `["POST"]`만 보내면 `Authorization using GET is required by specification`으로 거부된다. |
    | Token endpoint URL | `https://login.microsoftonline.com/<tenant ID>/oauth2/v2.0/token` |
    | Default scope | `api://<API 앱 client ID>/Models.Invoke` |
    | Client ID, Client secret | 테스트 콘솔 클라이언트 앱 값 |
