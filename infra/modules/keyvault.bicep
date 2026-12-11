@@ -7,7 +7,7 @@ param vaultPrivateDnsZoneId string
 @description('Principal ID of the gateway TLS identity that syncs the serving certificate.')
 param tlsPrincipalId string
 
-@description('Empty keeps public network access disabled. Otherwise only these CIDRs reach the public endpoint.')
+@description('Empty keeps public network access disabled. Otherwise a network security perimeter admits only these CIDRs.')
 param allowedIpRanges array
 
 param tags object
@@ -32,15 +32,13 @@ resource vault 'Microsoft.KeyVault/vaults@2024-11-01' = {
     enabledForDeployment: false
     enabledForDiskEncryption: false
     enabledForTemplateDeployment: false
-    publicNetworkAccess: empty(allowedIpRanges) ? 'Disabled' : 'Enabled'
+    // SecuredByPerimeter hands public inbound access to perimeter.bicep, which ignores these ACLs. Policies that
+    // rewrite publicNetworkAccess Enabled to Disabled commonly exempt it.
+    publicNetworkAccess: empty(allowedIpRanges) ? 'Disabled' : 'SecuredByPerimeter'
     networkAcls: {
       defaultAction: 'Deny'
       bypass: 'None'
-      ipRules: [
-        for range in allowedIpRanges: {
-          value: range
-        }
-      ]
+      ipRules: []
       virtualNetworkRules: []
     }
   }
@@ -72,4 +70,5 @@ module vaultEndpoint 'private-endpoint.bicep' = {
 }
 
 output name string = vault.name
+output id string = vault.id
 output uri string = vault.properties.vaultUri

@@ -8,8 +8,9 @@ Before deployment it reads tool versions, the resolved Bicep parameters, provide
 assignments, the Entra groups, APIM Standard v2 and VM size availability, regional vCPU quota (Spot GPU pools against
 the regional Spot quota), the operator IP ranges, Foundry model and quota, existing Private DNS zones and the serving
 TLS certificate. With --context it also checks that this host resolves the private endpoints to private addresses
-and reaches them on TCP 443. When operatorIpRanges is set, the AKS API, Storage, ACR and Key Vault are reached over
-their IP-restricted public endpoints instead.
+and reaches them on TCP 443, and reads whether Storage and Key Vault admit public traffic. When operatorIpRanges is
+set, the AKS API and ACR are reached over their IP-restricted public endpoints and Storage and Key Vault through an
+Enforced network security perimeter instead.
 
 Every row is PASS, FAIL, UNVERIFIED (the information could not be read, never counted as passed) or N/A.
 Exit codes: 0 nothing failed or unverified, 1 a check failed, 2 usage error, 3 a check is unverified.
@@ -54,6 +55,7 @@ PRIVATELINK_ZONES = (
 APIM_SKU = "StandardV2"
 APIM_SKU_API = "2024-05-01"
 APIM_REGIONS = "https://learn.microsoft.com/azure/api-management/api-management-region-availability"
+PERIMETER_API = "2024-07-01"
 # aks.bicep: the system pool scales to 3 nodes; system and CPU pools surge 33% during upgrades, GPU pools 0.
 SYSTEM_MAX_COUNT = 3
 SURGE_PERCENT = 33
@@ -502,7 +504,7 @@ def check_certificate(report: Report, path: Path | None, params: dict, now: dt.d
 
 
 def check_operator_ranges(report: Report, params: dict) -> None:
-    """operatorIpRanges opens the AKS API, Storage, ACR and Key Vault to these public IPv4 networks only."""
+    """operatorIpRanges opens the AKS API and ACR firewalls and the Storage and Key Vault perimeter to these ranges only."""
     ranges = params.get("operatorIpRanges") or []
     if not ranges:
         report.add("network.operator", "N/A",
@@ -518,18 +520,17 @@ def check_operator_ranges(report: Report, params: dict) -> None:
         if "/" not in str(text):
             problems.append(f"{text}: write the prefix length, e.g. {text}/32")
         elif network.version != 4:
-            problems.append(f"{text}: Storage and Key Vault IP rules accept IPv4 only")
+            problems.append(f"{text}: the validation profile admits IPv4 ranges only")
         elif network.prefixlen == 0:
             problems.append(f"{text}: opens the endpoints to the whole internet")
         elif not (network.network_address.is_global and network.broadcast_address.is_global):
             problems.append(f"{text}: not a public range")
-        elif network.prefixlen == 31:
-            problems.append(f"{text}: Storage IP rules do not accept /31")
     if problems:
         report.add("network.operator", "FAIL", "; ".join(problems))
     else:
         report.add("network.operator", "PASS",
-                   f"AKS API, Storage, ACR and Key Vault public endpoints allow only {', '.join(map(str, ranges))}")
+                   f"AKS API and ACR IP rules and the Storage and Key Vault perimeter admit only "
+                   f"{', '.join(map(str, ranges))}")
 
 
 def check_endpoint(report: Report, check: str, host: str, resolve, connect, private: bool = True) -> None:
@@ -554,7 +555,8 @@ def check_endpoint(report: Report, check: str, host: str, resolve, connect, priv
 
 def check_management_host(report: Report, context: DeploymentContext | None, azure: Azure | None,
                           resolve, connect) -> None:
-    checks = ("dns.serving", "host.aks", "host.storage", "host.acr", "host.keyvault")
+    checks = ("dns.serving", "host.aks", "host.storage", "host.acr", "host.keyvault", "access.storage",
+              "access.keyvault")
     if context is None:
         for check in checks:
             report.add(check, "N/A", "before deployment; rerun with --context <outputs.json> from the management host")
@@ -588,6 +590,75 @@ def check_management_host(report: Report, context: DeploymentContext | None, azu
                         ("host.acr", context.acrLoginServer),
                         ("host.keyvault", f"{context.keyVaultName}.vault.azure.net")):
         check_endpoint(report, check, host, resolve, connect, private)
+    check_data_access(report, context, azure)
+
+
+def check_data_access(report: Report, context: DeploymentContext, azure: Azure | None) -> None:
+    """TCP 443 opens even when public access is disabled, so read who Storage and Key Vault actually admit.
+
+    A tenant policy with the Modify effect can rewrite publicNetworkAccess after deployment; the operator profile
+    expects SecuredByPerimeter, which such policies commonly exempt, and an Enforced perimeter with exactly the
+    operator ranges.
+    """
+    group, ranges = context.resourceGroup, context.operatorIpRanges
+    expected = "SecuredByPerimeter" if ranges else "Disabled"
+    services = (("access.storage", ("storage", "account", "show", "--resource-group", group, "--name",
+                                    context.storageAccountName, "--query", "{id:id,access:publicNetworkAccess}")),
+                ("access.keyvault", ("keyvault", "show", "--resource-group", group, "--name", context.keyVaultName,
+                                     "--query", "{id:id,access:properties.publicNetworkAccess}")))
+    for check, args in services:
+        if azure is None:
+            report.add(check, "UNVERIFIED", "publicNetworkAccess needs a signed-in Azure CLI")
+            continue
+        ok, found = azure.json(*args)
+        if not ok:
+            report.add(check, "UNVERIFIED", found)
+        elif found.get("access") != expected:
+            report.add(check, "FAIL", f"publicNetworkAccess is {found.get('access')}, expected {expected}; an Azure "
+                       "Policy with the Modify effect can rewrite it (docs/guides/09-validation.md)")
+        elif not ranges:
+            report.add(check, "PASS", "publicNetworkAccess Disabled: only the private endpoint admits traffic")
+        else:
+            report.add(check, *perimeter_access(azure, found["id"], ranges))
+
+
+def perimeter_access(azure: Azure, resource_id: str, ranges: list[str]) -> tuple[str, str]:
+    group_id = resource_id.split("/providers/", 1)[0]
+    ok, perimeters = azure.json("rest", "--method", "get", "--url",
+                                f"{group_id}/providers/Microsoft.Network/networkSecurityPerimeters"
+                                f"?api-version={PERIMETER_API}")
+    if not ok:
+        return "UNVERIFIED", perimeters
+    for perimeter in perimeters.get("value", []):
+        ok, associations = azure.json("rest", "--method", "get", "--url",
+                                      f"{perimeter['id']}/resourceAssociations?api-version={PERIMETER_API}")
+        if not ok:
+            return "UNVERIFIED", associations
+        for association in associations.get("value", []):
+            properties = association.get("properties", {})
+            if properties.get("privateLinkResource", {}).get("id", "").lower() != resource_id.lower():
+                continue
+            mode = properties.get("accessMode")
+            if mode != "Enforced":
+                return "FAIL", (f"{perimeter['name']} associates it in {mode} mode, which falls back to the resource "
+                                "firewall; use Enforced")
+            ok, rules = azure.json("rest", "--method", "get", "--url",
+                                   f"{properties['profile']['id']}/accessRules?api-version={PERIMETER_API}")
+            if not ok:
+                return "UNVERIFIED", rules
+            inbound = [rule.get("properties", {}) for rule in rules.get("value", [])
+                       if rule.get("properties", {}).get("direction") == "Inbound"]
+            admitted = sorted({str(ipaddress.ip_network(prefix)) for rule in inbound
+                               for prefix in rule.get("addressPrefixes") or ()})
+            others = [key for rule in inbound for key in ("subscriptions", "serviceTags") if rule.get(key)]
+            wanted = sorted({str(ipaddress.ip_network(item)) for item in ranges})
+            if admitted != wanted or others:
+                extra = f" and {', '.join(sorted(set(others)))} rules" if others else ""
+                return "FAIL", (f"{perimeter['name']} admits {', '.join(admitted) or 'no address'}{extra}; "
+                                f"expected only {', '.join(wanted)}")
+            return "PASS", f"SecuredByPerimeter, Enforced in {perimeter['name']}: inbound only from {', '.join(wanted)}"
+    return "FAIL", ("publicNetworkAccess is SecuredByPerimeter but no perimeter in the resource group associates it, "
+                    "so all public traffic is denied")
 
 
 def main(argv=None, *, runner: Runner = run, which=shutil.which, resolve=resolve_host, connect=connect_tcp,

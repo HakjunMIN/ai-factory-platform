@@ -42,18 +42,16 @@ def resources(template):
 
 
 PRIVATE_UNLESS_OPERATOR_RANGES = "[if(empty(parameters('allowedIpRanges')), 'Disabled', 'Enabled')]"
+PERIMETER_UNLESS_PRIVATE = "[if(empty(parameters('allowedIpRanges')), 'Disabled', 'SecuredByPerimeter')]"
 
 
 def test_private_data_access_defaults():
     by_type = {resource["type"]: resource for resource in resources(compiled())}
     assert by_type["Microsoft.CognitiveServices/accounts"]["properties"]["publicNetworkAccess"] == "Disabled"
     # Operator ranges are an opt-in for validation from a workstation; the default empty list keeps them private.
-    for resource_type in (
-        "Microsoft.Storage/storageAccounts",
-        "Microsoft.ContainerRegistry/registries",
-        "Microsoft.KeyVault/vaults",
-    ):
-        assert by_type[resource_type]["properties"]["publicNetworkAccess"] == PRIVATE_UNLESS_OPERATOR_RANGES
+    assert by_type["Microsoft.ContainerRegistry/registries"]["properties"]["publicNetworkAccess"] == PRIVATE_UNLESS_OPERATOR_RANGES
+    for resource_type in ("Microsoft.Storage/storageAccounts", "Microsoft.KeyVault/vaults"):
+        assert by_type[resource_type]["properties"]["publicNetworkAccess"] == PERIMETER_UNLESS_PRIVATE
     assert compiled()["parameters"]["operatorIpRanges"]["defaultValue"] == []
     for name in ("storage", "acr", "keyvault"):
         assert deployment(name)["properties"]["parameters"]["allowedIpRanges"] == {"value": "[parameters('operatorIpRanges')]"}
@@ -235,21 +233,33 @@ def ip_rule(acls):
     return copy["input"]
 
 
-def test_operator_ranges_open_data_services_only_to_the_listed_addresses():
-    (storage,) = of_type(module("storage"), "Microsoft.Storage/storageAccounts")
-    acls = storage["properties"]["networkAcls"]
-    assert (acls["defaultAction"], acls["bypass"], acls["virtualNetworkRules"]) == ("Deny", "None", [])
-    # Storage IP rules reject /31 and /32 prefixes, so a single address is passed without its prefix.
-    assert ip_rule(acls) == {
-        "action": "Allow",
-        "value": f"[if(endsWith({EACH_RANGE}, '/32'), substring({EACH_RANGE}, 0, sub(length({EACH_RANGE}), 3)), {EACH_RANGE})]",
+def test_operator_ranges_reach_key_vault_and_storage_only_through_an_enforced_perimeter():
+    # A tenant policy can rewrite publicNetworkAccess Enabled to Disabled but exempts SecuredByPerimeter. The perimeter
+    # rules then replace the resource firewall, so the resources carry no IP rules of their own.
+    for name, resource_type in (("storage", "Microsoft.Storage/storageAccounts"), ("keyvault", "Microsoft.KeyVault/vaults")):
+        (resource,) = of_type(module(name), resource_type)
+        acls = resource["properties"]["networkAcls"]
+        assert (acls["defaultAction"], acls["bypass"], acls["ipRules"], acls["virtualNetworkRules"]) == (
+            "Deny", "None", [], [])
+
+    perimeter = deployment("perimeter")
+    assert perimeter["condition"] == "[not(empty(parameters('operatorIpRanges')))]"
+    assert {key: value["value"] for key, value in perimeter["properties"]["parameters"].items()
+            if key in ("allowedIpRanges", "resourceIds")} == {
+        "allowedIpRanges": "[parameters('operatorIpRanges')]",
+        "resourceIds": ["[reference('storage').outputs.id.value]", "[reference('keyVault').outputs.id.value]"],
     }
+    template = module("perimeter")
+    (rule,) = of_type(template, "Microsoft.Network/networkSecurityPerimeters/profiles/accessRules")
+    assert rule["properties"] == {"direction": "Inbound", "addressPrefixes": "[parameters('allowedIpRanges')]"}
+    (association,) = of_type(template, "Microsoft.Network/networkSecurityPerimeters/resourceAssociations")
+    assert association["copy"]["count"] == "[length(parameters('resourceIds'))]"
+    properties = association["properties"]
+    assert (properties["accessMode"], properties["privateLinkResource"]) == (
+        "Enforced", {"id": "[parameters('resourceIds')[copyIndex()]]"})
 
-    (vault,) = of_type(module("keyvault"), "Microsoft.KeyVault/vaults")
-    acls = vault["properties"]["networkAcls"]
-    assert (acls["defaultAction"], acls["bypass"], acls["virtualNetworkRules"]) == ("Deny", "None", [])
-    assert ip_rule(acls) == {"value": f"[{EACH_RANGE}]"}
 
+def test_operator_ranges_open_the_registry_only_to_the_listed_addresses():
     (registry,) = of_type(module("acr"), "Microsoft.ContainerRegistry/registries")
     properties = registry["properties"]
     assert properties["networkRuleBypassOptions"] == "None"

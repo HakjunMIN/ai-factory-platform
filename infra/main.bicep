@@ -57,7 +57,7 @@ param enableGpu bool = false
 ])
 param gpuPriority string = 'Regular'
 
-@description('Operator public IPv4 CIDRs for a run without a VNet-connected host. Empty keeps the AKS API server, ACR, Storage and Key Vault private. Otherwise they become public but limited to these ranges; Foundry and model serving stay private.')
+@description('Operator public IPv4 CIDRs for a run without a VNet-connected host. Empty keeps the AKS API server, ACR, Storage and Key Vault private. Otherwise the AKS API server and ACR become public but limited to these ranges, and a network security perimeter admits only these ranges to Storage and Key Vault; Foundry and model serving stay private.')
 param operatorIpRanges array = []
 
 @description('AKS control plane tier. Free has no uptime SLA; use it only for short validation runs.')
@@ -169,6 +169,7 @@ var names = {
   storage: take('${namePrefix}st${suffix}', 24)
   acr: take('${namePrefix}acr${suffix}', 50)
   keyVault: take('${namePrefix}-kv-${suffix}', 24)
+  perimeter: '${namePrefix}-nsp-${suffix}'
   foundry: '${namePrefix}-ai-${suffix}'
   apim: '${namePrefix}-apim-${suffix}'
   aks: '${namePrefix}-aks-${suffix}'
@@ -249,6 +250,20 @@ module keyVault 'modules/keyvault.bicep' = {
     vaultPrivateDnsZoneId: network.outputs.privateDnsZoneIds.vault
     tlsPrincipalId: identity.outputs.tls.principalId
     allowedIpRanges: operatorIpRanges
+    tags: tags
+  }
+}
+
+module perimeter 'modules/perimeter.bicep' = if (!empty(operatorIpRanges)) {
+  name: 'perimeter'
+  params: {
+    location: location
+    name: names.perimeter
+    allowedIpRanges: operatorIpRanges
+    resourceIds: [
+      storage.outputs.id
+      keyVault.outputs.id
+    ]
     tags: tags
   }
 }

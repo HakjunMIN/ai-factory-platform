@@ -41,7 +41,7 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
   * `privateServingHostname`의 상위 도메인 영역
 * 같은 이름의 Private DNS 영역이 이미 해당 VNet에 연결되어 있으면 연결이 충돌한다. 기존 중앙 DNS 영역 사용 여부를 배포 전에 결정한다.
 * 관리 호스트 없이 수행하는 단기 검증은 [검증 프로필](09-validation.md#검증-프로필)을 쓴다.
-  AKS API, Storage, ACR, Key Vault를 `operatorIpRanges`의 공용 IPv4에만 열고, Foundry와 서빙 Gateway는 사설 전용으로 유지한다.
+  AKS API와 ACR은 IP 규칙으로, Storage와 Key Vault는 네트워크 보안 경계로 `operatorIpRanges`의 공용 IPv4에만 열고, Foundry와 서빙 Gateway는 사설 전용으로 유지한다.
 
 ## 권한과 Entra 준비
 
@@ -163,6 +163,8 @@ rm -rf "$scan_dir"
     검사기가 조건식을 평가하지 못해 결과가 다음과 같이 바뀌었다. 기본값 동작은 `tests/test_infra_contract.py`가 확인한다.
     * ARM: CKV_AZURE_139·CKV_AZURE_189는 통과에서 실패(오탐)로 바뀌고 CKV_AZURE_6은 보고되지 않는다.
     * Bicep: CKV_AZURE_139는 통과에서 실패(오탐)로 바뀌고 CKV_AZURE_189는 보고되지 않는다.
+  * 검증 프로필의 Storage·Key Vault 공용 접근을 IP 규칙에서 네트워크 보안 경계(경계, 프로필, inbound 규칙, 리소스 연결)로 바꾸었다.
+    해당 Checkov 검사는 없고 통과·실패 건수는 변하지 않았다.
 * 실패 항목은 일괄 suppress하지 않고 아래와 같이 개별 판단한다.
 
 | 검사 | 대상 | 판단 | 근거 |
@@ -173,7 +175,7 @@ rm -rf "$scan_dir"
 | CKV_AZURE_43 | Storage 이름 규칙 | 오탐 | 이름은 소문자·숫자 3~8자 접두사와 `uniqueString`을 24자로 자른 값이다. 검사기가 식을 해석하지 못한다. |
 | CKV_AZURE_166 | ACR 이미지 격리 | 미해결 | 격리 정책은 스캐너 연동 없이 켜면 모든 pull을 막는다. 현재는 digest 고정 이미지를 사용한다. Microsoft Defender for Containers 적용은 구독 보안 정책으로 결정한다. |
 | CKV_AZURE_139 | ACR 공용 네트워크 | 오탐 | 기본값 `operatorIpRanges = []`이면 `publicNetworkAccess`는 `Disabled`다. 검사기가 조건식을 해석하지 못한다. 검증 프로필만 운영자 IP를 허용하고 기본 동작은 `Deny`다([09. 검증](09-validation.md)). |
-| CKV_AZURE_189 | Key Vault 공용 네트워크 | 오탐 | 기본값 `operatorIpRanges = []`이면 `publicNetworkAccess`는 `Disabled`다. 검사기가 조건식을 해석하지 못한다. 검증 프로필은 운영자 IP만 허용하고 `bypass: None`, 기본 동작 `Deny`를 유지한다. |
+| CKV_AZURE_189 | Key Vault 공용 네트워크 | 오탐 | 기본값 `operatorIpRanges = []`이면 `publicNetworkAccess`는 `Disabled`다. 검사기가 조건식을 해석하지 못한다. 검증 프로필은 `SecuredByPerimeter`로 두고 Enforced 네트워크 보안 경계가 운영자 IP만 허용한다. 리소스 IP 규칙은 없고 `bypass: None`, 기본 동작 `Deny`를 유지한다. |
 | CKV_AZURE_172 | AKS 비밀 회전 | 오탐 | `enableSecretRotation: 'true'`를 설정했다. AKS 애드온 `config`는 문자열 맵인데 검사기는 boolean 값을 기대한다. |
 | CKV_AZURE_8 | AKS 대시보드 비활성 | 오탐 | 검사기는 `kubeDashboard` 애드온 항목을 요구한다. AKS 대시보드 애드온은 제거되어 포털 Kubernetes 리소스 보기로 대체되었고, 템플릿은 대시보드를 설치하지 않는다. |
 | CKV_AZURE_226 | AKS 임시 OS 디스크 | 오탐 | 검사기는 명시적 `osDiskType`만 확인한다. AKS는 VM 크기가 지원하고 임시 저장소가 128GiB 이상이며 OS 디스크 크기를 지정하지 않으면 임시 OS 디스크를 기본 사용한다. `Standard_D4ds_v5`는 150GiB다. system VM 크기를 바꾸면 관리 디스크로 바뀔 수 있다. |

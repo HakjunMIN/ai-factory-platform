@@ -14,7 +14,7 @@ param blobPrivateDnsZoneId string
 param trainingPrincipalId string
 param servingPrincipalId string
 
-@description('Empty keeps public network access disabled. Otherwise only these CIDRs reach the public endpoint.')
+@description('Empty keeps public network access disabled. Otherwise a network security perimeter admits only these CIDRs.')
 param allowedIpRanges array
 
 param tags object
@@ -40,7 +40,9 @@ resource storage 'Microsoft.Storage/storageAccounts@2025-01-01' = {
     isLocalUserEnabled: false
     isSftpEnabled: false
     minimumTlsVersion: 'TLS1_2'
-    publicNetworkAccess: empty(allowedIpRanges) ? 'Disabled' : 'Enabled'
+    // SecuredByPerimeter hands public inbound access to perimeter.bicep, which ignores these ACLs. Policies that
+    // rewrite publicNetworkAccess Enabled to Disabled commonly exempt it.
+    publicNetworkAccess: empty(allowedIpRanges) ? 'Disabled' : 'SecuredByPerimeter'
     supportsHttpsTrafficOnly: true
     sasPolicy: {
       expirationAction: 'Log'
@@ -49,13 +51,7 @@ resource storage 'Microsoft.Storage/storageAccounts@2025-01-01' = {
     networkAcls: {
       defaultAction: 'Deny'
       bypass: 'None'
-      // Storage IP rules reject /31 and /32 prefixes, so a single address is passed without its prefix.
-      ipRules: [
-        for range in allowedIpRanges: {
-          action: 'Allow'
-          value: endsWith(range, '/32') ? substring(range, 0, length(range) - 3) : range
-        }
-      ]
+      ipRules: []
       virtualNetworkRules: []
     }
     encryption: {

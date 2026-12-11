@@ -256,8 +256,9 @@ APIM private endpoint는 gateway만 대상으로 하며 포털까지 비공개�
 외부 노트북에서는 ARM/Bicep 작업과 APIM 호출이 가능하지만 private AKS·Storage 데이터 작업은 직접 수행할 수 없다.
 
 예산을 제한한 단기 Azure 검증은 별도 검증 프로필(`infra/parameters/validation-spot.bicepparam`)로 수행한다.
-이 프로필은 관리 호스트 대신 운영자 PC를 쓰기 위해 AKS API, Storage, ACR, Key Vault의 공용 엔드포인트를 운영자 공용 IPv4(`operatorIpRanges`)에만 열고
-나머지 요청은 거부한다. Private Endpoint와 Entra 인증은 유지하고 Foundry와 서빙 Gateway는 사설 전용으로 둔다.
+이 프로필은 관리 호스트 대신 운영자 PC를 쓰기 위해 AKS API와 ACR의 공용 엔드포인트를 IP 규칙으로, Storage와 Key Vault를 Enforced 모드 네트워크 보안 경계로
+운영자 공용 IPv4(`operatorIpRanges`)에만 열고 나머지 요청은 거부한다. Storage와 Key Vault에 경계를 쓰는 이유는 테넌트의 Modify 효과 정책이
+`publicNetworkAccess`를 `Disabled`로 되돌릴 수 있기 때문이다. Private Endpoint와 Entra 인증은 유지하고 Foundry와 서빙 Gateway는 사설 전용으로 둔다.
 GPU 풀은 Spot VM(정규 가격 대체 없음)과 작은 최대 노드 수를 쓴다. 기본값(`operatorIpRanges = []`, `gpuPriority = 'Regular'`)은 위의 사설 구성이며
 운영 배포에는 검증 프로필을 쓰지 않는다.
 

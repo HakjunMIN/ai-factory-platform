@@ -92,6 +92,10 @@ PROVIDERS = [{"namespace": name, "state": "Registered"} for name in preflight.PR
 MODELS = [{"kind": "OpenAI", "model": {"format": "OpenAI", "name": "gpt-4o-mini", "version": "2024-07-18",
                                        "skus": [{"name": "GlobalStandard"}, {"name": "Standard"}]}}]
 APIM_SKUS = {"value": [{"resourceType": "service", "name": "StandardV2", "locations": ["East US 2"], "restrictions": []}]}
+GROUP_ID = f"/subscriptions/{SUB}/resourceGroups/rg-ai"
+STORAGE_ID = f"{GROUP_ID}/providers/Microsoft.Storage/storageAccounts/aifpst"
+VAULT_ID = f"{GROUP_ID}/providers/Microsoft.KeyVault/vaults/aifp-kv"
+PERIMETER_ID = f"{GROUP_ID}/providers/Microsoft.Network/networkSecurityPerimeters/aifp-nsp"
 
 
 def ok(value):
@@ -119,7 +123,9 @@ class Fake:
                       (["az cognitiveservices usage list"], 0,
                        ok([usage("OpenAI.GlobalStandard.gpt-4o-mini", 0, 100)])),
                       (["az network private-dns zone list"], 0, ok([])),
-                      (["az aks show"], 0, "aifp-aks.privatelink.eastus2.azmk8s.io\n")]
+                      (["az aks show"], 0, "aifp-aks.privatelink.eastus2.azmk8s.io\n"),
+                      (["az storage account show"], 0, ok({"id": STORAGE_ID, "access": "Disabled"})),
+                      (["az keyvault show"], 0, ok({"id": VAULT_ID, "access": "Disabled"}))]
         self.calls: list[list[str]] = []
 
     def __call__(self, command, **kwargs):
@@ -478,7 +484,7 @@ def test_private_profile_has_no_operator_ranges():
     assert rows["network.operator"][0] == "N/A"
 
 
-@pytest.mark.parametrize("ranges", [["10.0.0.0/8"], ["20.30.40.50/31"], ["2001:4898::/32"], ["20.30.40.0/16"],
+@pytest.mark.parametrize("ranges", [["10.0.0.0/8"], ["2001:4898::/32"], ["20.30.40.0/16"],
                                     ["20.30.40.50"], ["not-an-ip"], ["0.0.0.0/0"]])
 def test_operator_ranges_must_be_public_ipv4_networks_with_a_prefix(ranges):
     code, rows, _, _ = run(runner=Fake(params=build_params(operatorIpRanges=ranges)))
@@ -515,9 +521,69 @@ def test_operator_profile_still_fails_an_unreachable_endpoint(tmp_path):
     assert rows["host.aks"][0] == "FAIL"
 
 
+def perimeter(access="SecuredByPerimeter", vault_access=None, access_mode="Enforced",
+              associated=(STORAGE_ID, VAULT_ID), prefixes=OPERATOR_RANGES, **rule):
+    """az answers for Storage and Key Vault governed by a perimeter whose one profile has one inbound rule."""
+    profile = f"{PERIMETER_ID}/profiles/operator"
+    associations = [{"name": item.rsplit("/", 1)[-1], "properties": {
+        "privateLinkResource": {"id": item}, "profile": {"id": profile}, "accessMode": access_mode}} for item in associated]
+    rules = [{"name": "operator-inbound",
+              "properties": {"direction": "Inbound", "addressPrefixes": list(prefixes), **rule}}]
+    return [respond("az storage account show", value={"id": STORAGE_ID, "access": access}),
+            respond("az keyvault show", value={"id": VAULT_ID, "access": vault_access or access}),
+            respond("az rest", "networkSecurityPerimeters?api-version",
+                    value={"value": [{"id": PERIMETER_ID, "name": "aifp-nsp"}]}),
+            respond("az rest", "/resourceAssociations?api-version", value={"value": associations}),
+            respond("az rest", "/accessRules?api-version", value={"value": rules})]
+
+
+def operator_run(tmp_path, *rules):
+    runner = Fake(*rules, (["az aks show", "--query fqdn"], 0, "aifp-aks-1a2b.hcp.eastus2.azmk8s.io\n"))
+    context = write_context(tmp_path, operatorIpRanges=OPERATOR_RANGES)
+    return run(["--context", str(context)], runner=runner, addresses=OPERATOR_ADDRESSES)
+
+
+def test_operator_profile_reaches_data_services_only_through_an_enforced_perimeter(tmp_path):
+    _, rows, _, _ = operator_run(tmp_path, *perimeter())
+    for check in ("access.storage", "access.keyvault"):
+        assert rows[check][0] == "PASS", rows[check]
+        assert "Enforced" in rows[check][1] and "20.30.40.50/32" in rows[check][1]
+
+
+def test_operator_profile_fails_data_access_a_policy_rewrote_to_disabled(tmp_path):
+    # TCP 443 still opens when public network access is disabled, so only the resource setting shows the rewrite.
+    code, rows, _, _ = operator_run(tmp_path, *perimeter(vault_access="Disabled"))
+    assert rows["host.keyvault"][0] == "PASS"
+    assert rows["access.keyvault"][0] == "FAIL"
+    assert "publicNetworkAccess is Disabled" in rows["access.keyvault"][1] and "Modify" in rows["access.keyvault"][1]
+    assert rows["access.storage"][0] == "PASS"
+    assert code == 1
+
+
+@pytest.mark.parametrize("change", [{"access_mode": "Learning"}, {"associated": (STORAGE_ID,)},
+                                    {"prefixes": [*OPERATOR_RANGES, "20.99.0.0/16"]}, {"subscriptions": [{"id": SUB}]}])
+def test_operator_profile_fails_a_perimeter_that_admits_more_or_less_than_the_operator_ranges(tmp_path, change):
+    _, rows, _, _ = operator_run(tmp_path, *perimeter(**change))
+    assert rows["access.keyvault"][0] == "FAIL", rows["access.keyvault"]
+
+
+def test_unreadable_perimeter_is_unverified(tmp_path):
+    _, rows, _, _ = operator_run(tmp_path, fail("az rest"), *perimeter())
+    assert rows["access.storage"][0] == "UNVERIFIED"
+
+
+@pytest.mark.parametrize(("access", "status"), [("Disabled", "PASS"), ("Enabled", "FAIL")])
+def test_private_profile_expects_public_access_disabled(tmp_path, access, status):
+    runner = Fake(respond("az keyvault show", value={"id": VAULT_ID, "access": access}))
+    _, rows, calls, _ = run(["--context", str(write_context(tmp_path))], runner=runner)
+    assert (rows["access.storage"][0], rows["access.keyvault"][0]) == ("PASS", status)
+    assert not [call for call in calls if "networkSecurityPerimeters" in " ".join(call)]
+
+
 def test_management_host_checks_need_a_deployment_context():
     _, rows, _, connected = run()
-    for check in ("host.aks", "host.storage", "host.acr", "host.keyvault", "dns.serving"):
+    for check in ("host.aks", "host.storage", "host.acr", "host.keyvault", "dns.serving", "access.storage",
+                  "access.keyvault"):
         assert rows[check][0] == "N/A"
     assert connected == []
 

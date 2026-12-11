@@ -24,13 +24,13 @@ def documents(ranges, *, storage_action="Deny", extra_rule=None):
     """az show output for a deployment with these operator ranges, in each CLI's own shape."""
     private = not ranges
     access = "Disabled" if private else "Enabled"
-    storage_rules = [{"action": "Allow", "ipAddressOrRange": item.removesuffix("/32")} for item in ranges]
-    if extra_rule:
-        storage_rules.append({"action": "Allow", "ipAddressOrRange": extra_rule})
-    storage = {"publicNetworkAccess": access, "allowSharedKeyAccess": False, "allowBlobPublicAccess": False,
+    # Storage and Key Vault admit operator ranges through the perimeter, not through their own IP rules.
+    perimeter_access = "Disabled" if private else "SecuredByPerimeter"
+    storage_rules = [{"action": "Allow", "ipAddressOrRange": extra_rule}] if extra_rule else []
+    storage = {"publicNetworkAccess": perimeter_access, "allowSharedKeyAccess": False, "allowBlobPublicAccess": False,
                "networkRuleSet": {"defaultAction": storage_action, "bypass": "None", "ipRules": storage_rules}}
-    vault = {"properties": {"publicNetworkAccess": access, "networkAcls": {
-        "defaultAction": "Deny", "bypass": "None", "ipRules": [{"value": item} for item in ranges]}}}
+    vault = {"properties": {"publicNetworkAccess": perimeter_access, "networkAcls": {
+        "defaultAction": "Deny", "bypass": "None", "ipRules": []}}}
     registry = {"publicNetworkAccess": access, "adminUserEnabled": False,
                 "networkRuleSet": {"defaultAction": "Deny",
                                    "ipRules": [{"action": "Allow", "ipAddressOrRange": item} for item in ranges]},

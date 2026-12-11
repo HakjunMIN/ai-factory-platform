@@ -40,7 +40,8 @@ VNet에 연결된 관리 호스트 없이 운영자 PC에서 배포와 live 검�
 | AKS 티어 | Standard | Free(가동 시간 SLA 없음) |
 | Storage 중복 | `Standard_ZRS` | `Standard_LRS` |
 | Log Analytics 일일 상한 | 없음 | 5GB |
-| AKS API, Storage, ACR, Key Vault | 공용 접근 차단, Private Endpoint 전용 | 공용 엔드포인트 활성, `operatorIpRanges`만 허용하고 나머지 거부. Private Endpoint와 Entra 인증 유지 |
+| AKS API, ACR | 공용 접근 차단, Private Endpoint 전용 | 공용 엔드포인트 활성, IP 규칙으로 `operatorIpRanges`만 허용하고 나머지 거부. Private Endpoint와 Entra 인증 유지 |
+| Storage, Key Vault | 공용 접근 차단(`Disabled`), Private Endpoint 전용 | `SecuredByPerimeter`. Enforced 모드 네트워크 보안 경계(NSP)가 `operatorIpRanges`만 허용. 리소스 IP 규칙 없음. Private Endpoint와 Entra 인증 유지 |
 | Foundry, 서빙 Gateway | 사설 전용 | 사설 전용(변경 없음) |
 | 작업 위치 | VNet 연결 관리 호스트 | `operatorIpRanges`에 포함된 운영자 PC |
 
@@ -59,7 +60,7 @@ VNet에 연결된 관리 호스트 없이 운영자 PC에서 배포와 live 검�
 | `PLATFORM_PREFIX` | 리소스 이름 접두사. 기본값 `aifpval` |
 
 * 사전 점검이 다음을 추가로 확인한다.
-  * `network.operator`: 공용 IPv4 CIDR인지. 사설·예약 주소, IPv6, 접두사 길이 누락, `/31`(Storage IP 규칙 미지원), `/0`은 FAIL
+  * `network.operator`: 공용 IPv4 CIDR인지. 사설·예약 주소, IPv6, 접두사 길이 누락, `/0`은 FAIL
   * `quota.lowPriorityCores`: Spot GPU 풀은 VM 패밀리 quota가 아니라 리전 Spot vCPU quota를 쓴다. 필요량은 (`trainMaxCount` + `serveMaxCount`) × 24 = 96 vCPU다.
     quota가 있어도 Spot 용량은 보장되지 않는다.
 * Spot 축출 영향
@@ -101,7 +102,7 @@ scripts/validate.sh
 
 ```text
 check     status   detail
-unit      PASS     480 passed
+unit      PASS     489 passed
 bicep     PASS     infra/main.bicep, infra/parameters/example.bicepparam, infra/parameters/validation-spot.bicepparam
 checkov   PASS     97 passed, 15 accepted findings (docs/guides/01-prerequisites.md)
 live      NOT RUN  needs approval and a deployment: --live --context <outputs.json>
@@ -151,10 +152,24 @@ scripts/preflight.sh --context outputs/deployment.json --certificate serving-cha
 * 관리 호스트에서 실행한다. 배포 전 항목에 다음 항목을 더한다.
   * `dns.serving`: 서빙 호스트 이름이 `privateServingIp` 하나로만 해석되는지. Gateway는 APIM subnet만 허용하므로 연결은 시도하지 않는다.
   * `host.aks`, `host.storage`, `host.acr`, `host.keyvault`: 사설 주소로 해석되고 TCP 443 연결이 되는지
+  * `access.storage`, `access.keyvault`: 리소스의 `publicNetworkAccess`가 `Disabled`인지. TCP 연결은 공용 접근이 막혀 있어도 성공하므로 설정 값을 따로 읽는다.
 * 검증 프로필(`operatorIpRanges` 있음)은 운영자 PC에서 실행한다.
   * `host.*`: 공용 엔드포인트(AKS는 `fqdn`)로 TCP 443 연결이 되는지. 주소가 공용이어도 FAIL로 보지 않는다.
+  * `access.storage`, `access.keyvault`: `publicNetworkAccess`가 `SecuredByPerimeter`이고, 리소스 그룹의 네트워크 보안 경계가 리소스를 Enforced 모드로 연결하며, 그 프로필의 inbound 규칙이 `operatorIpRanges`와 정확히 같은 주소만 허용하는지. 구독·서비스 태그 규칙이 있으면 FAIL
   * `dns.serving`: N/A. 서빙 호스트 이름은 VNet 안에서만 해석된다.
+* `access.*`가 `publicNetworkAccess is Disabled, expected SecuredByPerimeter`로 실패하면 배포 뒤 Azure Policy가 값을 바꾼 것이다. 아래 [테넌트 정책과 네트워크 보안 경계](#테넌트-정책과-네트워크-보안-경계)를 본다.
 * `--context` 없이 실행하면 이 항목들은 N/A로 표시된다.
+
+### 테넌트 정책과 네트워크 보안 경계
+
+* 일부 테넌트는 관리 그룹에 Modify 효과 Azure Policy를 두고 Storage·Key Vault의 `publicNetworkAccess`를 `Disabled`로 바꾼다.
+  * 이 경우 IP 규칙으로 연 공용 엔드포인트가 배포 직후 닫혀 운영자 PC의 인증서 등록과 데이터 업로드가 `PublicNetworkAccess is set to 'Disabled'`로 실패한다.
+  * 이런 정책은 보통 `SecuredByPerimeter` 값을 허용 상태로 본다. 적용 중인 정책의 조건은 `az policy assignment list --disable-scope-strict-match`로 확인한다.
+* 검증 프로필은 이 때문에 Storage·Key Vault를 IP 규칙 대신 [네트워크 보안 경계](https://learn.microsoft.com/azure/private-link/network-security-perimeter-concepts)로 연다.
+  * [perimeter.bicep](../../infra/modules/perimeter.bicep): 경계, 프로필 `operator`, inbound 규칙(`operatorIpRanges`), Storage·Key Vault 연결(Enforced)
+  * Enforced 모드에서는 경계의 access rule만 공용 inbound를 결정하고 리소스 방화벽과 신뢰 서비스 우회는 적용되지 않는다. Private Endpoint 트래픽은 영향을 받지 않으므로 AKS Pod 경로는 기본 배포와 같다.
+  * `operatorIpRanges`가 비어 있으면 경계를 만들지 않고 `publicNetworkAccess`는 `Disabled`다.
+* 정책 예외 태그로 정책을 우회하지 않는다. 보안 통제를 끄는 대신 정책이 허용하는 구성을 사용한다.
 
 ## live 검증
 
@@ -178,8 +193,9 @@ scripts/preflight.sh --context outputs/deployment.json --certificate serving-cha
 | 테스트 | 기대 결과 |
 |------|------|
 | `test_backend_settings_turn_off_public_access` | Storage, Key Vault, ACR, Foundry 공용 네트워크 `Disabled`. Storage·Key Vault·ACR 기본 동작 `Deny`, IP 규칙 없음, Storage·Key Vault 신뢰 서비스 우회 없음, ACR export 비활성. Storage Shared Key와 Blob 공개 접근, ACR 관리자 계정, Foundry 로컬 인증, AKS 로컬 계정 비활성. AKS 사설 클러스터이며 공용 FQDN 없음 |
-| 같은 테스트(검증 프로필) | Storage, Key Vault, ACR 공용 네트워크 `Enabled`, 기본 동작 `Deny`, IP 규칙이 `operatorIpRanges`와 정확히 같음. AKS 공용 API 서버이며 허용 IP 범위가 `operatorIpRanges`와 같음. ACR export 활성(공용 접근 중에는 비활성 불가). Foundry와 나머지 인증 항목은 기본 배포와 같음 |
-| `test_public_network_cannot_reach_data_or_serving_backends` | 공용망에서 Storage 403 `AuthorizationFailure`, Key Vault 403 `ForbiddenByConnection`, ACR 403, Foundry 403. 서빙 호스트 이름은 해석되지 않거나 사설 주소만 반환. 검증 프로필은 실행 위치가 허용 범위 안이므로 Foundry와 서빙 호스트 이름만 확인하고, IP 규칙은 위 설정 검사가 확인한다 |
+| 같은 테스트(검증 프로필) | ACR 공용 네트워크 `Enabled`, 기본 동작 `Deny`, IP 규칙이 `operatorIpRanges`와 정확히 같음. Storage·Key Vault 공용 네트워크 `SecuredByPerimeter`, 기본 동작 `Deny`, IP 규칙 없음. AKS 공용 API 서버이며 허용 IP 범위가 `operatorIpRanges`와 같음. ACR export 활성(공용 접근 중에는 비활성 불가). Foundry와 나머지 인증 항목은 기본 배포와 같음 |
+| `test_storage_and_key_vault_admit_only_the_profile_public_access` | 사전 점검의 `access.storage`, `access.keyvault`와 같은 검사가 둘 다 PASS. 기본 배포는 `Disabled`, 검증 프로필은 Enforced 경계가 `operatorIpRanges`만 허용 |
+| `test_public_network_cannot_reach_data_or_serving_backends` | 공용망에서 Storage 403 `AuthorizationFailure`, Key Vault 403 `ForbiddenByConnection`, ACR 403, Foundry 403. 서빙 호스트 이름은 해석되지 않거나 사설 주소만 반환. 검증 프로필은 실행 위치가 허용 범위 안이므로 Foundry와 서빙 호스트 이름만 확인하고, IP 규칙과 경계 규칙은 위 설정 검사가 확인한다 |
 | `test_only_the_serving_gateway_has_a_load_balancer_address_and_it_is_private` | LoadBalancer Service는 `platform-gateway`에만 있고 주소는 `privateServingIp` 하나. 학습·서빙 namespace에 LoadBalancer, NodePort 없음 |
 | `test_unchanged_training_rayjob_passes_admission` | 수정하지 않은 학습 RayJob이 서버 dry-run 통과(대조군) |
 | `test_training_rayjob_cannot_target_the_serving_pool` | 작업자에 serving nodeSelector 또는 serving toleration을 넣으면 `ai-platform-rayjob-queue` 정책이 거부 |

@@ -10,9 +10,10 @@ placement checks are server-side dry runs, and the over-quota RayJob asks for mo
 Kueue never admits it. That RayJob is deleted afterwards.
 
 With operatorIpRanges (the validation profile) run everything from a host inside those ranges. The settings check
-then expects the AKS API, Storage, ACR and Key Vault public endpoints to be enabled but denied by default except for
-exactly those ranges, while Foundry stays closed. The public probe still checks Foundry and the serving hostname; it
-cannot show the IP rules rejecting others from an allowed address, so the settings check carries that part.
+then expects the AKS API and ACR public endpoints to be enabled but denied by default except for exactly those ranges,
+Storage and Key Vault to be SecuredByPerimeter with an Enforced perimeter that admits exactly those ranges, and
+Foundry to stay closed. The public probe still checks Foundry and the serving hostname; it cannot show the rules
+rejecting others from an allowed address, so the settings checks carry that part.
 """
 
 import ipaddress
@@ -31,6 +32,7 @@ import pytest
 import yaml
 
 from samples.training.submit_values import job_values
+from scripts import preflight
 from scripts.render import render_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -128,20 +130,25 @@ def backend_settings(storage, vault, registry, foundry, aks):
 
 
 def expected_backend_settings(context):
-    """Private profile: every backend closed to the internet. Operator profile: only operatorIpRanges get in."""
+    """Private profile: every backend closed to the internet. Operator profile: only operatorIpRanges get in.
+
+    Storage and Key Vault admit operator ranges through a network security perimeter (SecuredByPerimeter) and carry no
+    IP rules of their own; test_storage_and_key_vault_admit_only_the_profile_public_access checks the perimeter.
+    """
     ranges = tuple(sorted(str(ipaddress.ip_network(item)) for item in context.operatorIpRanges))
     access = "Enabled" if ranges else "Disabled"
+    perimeter_access = "SecuredByPerimeter" if ranges else "Disabled"
     return {
-        "storage.publicNetworkAccess": access,
+        "storage.publicNetworkAccess": perimeter_access,
         "storage.defaultAction": "Deny",
         "storage.bypass": "None",
-        "storage.ipRules": ranges,
+        "storage.ipRules": (),
         "storage.allowSharedKeyAccess": False,
         "storage.allowBlobPublicAccess": False,
-        "keyVault.publicNetworkAccess": access,
+        "keyVault.publicNetworkAccess": perimeter_access,
         "keyVault.defaultAction": "Deny",
         "keyVault.bypass": "None",
-        "keyVault.ipRules": ranges,
+        "keyVault.ipRules": (),
         "acr.publicNetworkAccess": access,
         "acr.defaultAction": "Deny",
         "acr.ipRules": ranges,
@@ -172,6 +179,13 @@ def test_backend_settings_turn_off_public_access(live_context):
     assert backend_settings(storage, vault, registry, foundry, aks) == expected_backend_settings(live_context)
 
 
+def test_storage_and_key_vault_admit_only_the_profile_public_access(live_context):
+    report = preflight.Report()
+    preflight.check_data_access(report, live_context, preflight.Azure(preflight.run))
+    assert {check: status for check, status, _ in report.rows} == {
+        "access.storage": "PASS", "access.keyvault": "PASS"}, report.rows
+
+
 def addresses(host):
     try:
         return {ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)}
@@ -196,7 +210,7 @@ def public_probe_expectation(context):
     """Rejections by network rule, not by missing RBAC (AuthorizationPermissionMismatch) or missing auth (401).
 
     With operatorIpRanges this host is meant to be inside those ranges, so Storage, Key Vault and ACR admit it and
-    only Foundry and the serving hostname are probed; expected_backend_settings pins the IP rules instead.
+    only Foundry and the serving hostname are probed; the settings checks pin the IP and perimeter rules instead.
     """
     expected = {"foundry": 403, "servingHostnamePublic": False}
     if not context.operatorIpRanges:
