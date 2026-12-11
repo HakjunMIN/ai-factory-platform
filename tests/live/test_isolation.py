@@ -13,11 +13,15 @@ With operatorIpRanges (the validation profile) run everything from a host inside
 then expects the AKS API and ACR public endpoints to be enabled but denied by default except for exactly those ranges,
 Storage and Key Vault to be SecuredByPerimeter with an Enforced perimeter that admits exactly those ranges, and
 Foundry to stay closed. The public probe still checks Foundry and the serving hostname; it cannot show the rules
-rejecting others from an allowed address, so the settings checks carry that part.
+rejecting others from an allowed address, so the settings checks carry that part. The Foundry probe needs a principal
+with a Foundry data role (for example Cognitive Services User), because Foundry refuses a principal without one with
+the same 401 it returns to the public network; without that role the probe is skipped as not executed.
 """
 
+import base64
 import ipaddress
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -164,17 +168,22 @@ def expected_backend_settings(context):
     }
 
 
+def foundry_account(context):
+    subdomain = urlsplit(context.foundryEndpoint).hostname.split(".", 1)[0]
+    (foundry,) = [
+        account
+        for account in az("cognitiveservices", "account", "list", "-g", context.resourceGroup)
+        if account["properties"].get("customSubDomainName") == subdomain
+    ]
+    return foundry
+
+
 def test_backend_settings_turn_off_public_access(live_context):
     group = live_context.resourceGroup
     storage = az("storage", "account", "show", "-g", group, "-n", live_context.storageAccountName)
     vault = az("keyvault", "show", "-g", group, "-n", live_context.keyVaultName)
     registry = az("acr", "show", "-g", group, "-n", live_context.acrLoginServer.split(".", 1)[0])
-    subdomain = urlsplit(live_context.foundryEndpoint).hostname.split(".", 1)[0]
-    (foundry,) = [
-        account
-        for account in az("cognitiveservices", "account", "list", "-g", group)
-        if account["properties"].get("customSubDomainName") == subdomain
-    ]
+    foundry = foundry_account(live_context)
     aks = az("aks", "show", "-g", group, "-n", live_context.aksName)
     assert backend_settings(storage, vault, registry, foundry, aks) == expected_backend_settings(live_context)
 
@@ -193,10 +202,14 @@ def addresses(host):
         return set()
 
 
-def probe(url, resource=None):
+def access_token(resource):
+    return az("account", "get-access-token", "--resource", resource)["accessToken"]
+
+
+def probe(url, resource=None, token=None):
     headers = {"x-ms-version": "2023-11-03"}
-    if resource:
-        headers["Authorization"] = f"Bearer {az('account', 'get-access-token', '--resource', resource)['accessToken']}"
+    if resource or token:
+        headers["Authorization"] = f"Bearer {token or access_token(resource)}"
     request = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 - URL from the deployment
@@ -210,9 +223,10 @@ def public_probe_expectation(context):
     """Rejections by network rule, not by missing RBAC (AuthorizationPermissionMismatch) or missing auth (401).
 
     With operatorIpRanges this host is meant to be inside those ranges, so Storage, Key Vault and ACR admit it and
-    only Foundry and the serving hostname are probed; the settings checks pin the IP and perimeter rules instead.
+    only the serving hostname is probed here; the settings checks pin the IP and perimeter rules instead. Foundry has
+    its own probe below.
     """
-    expected = {"foundry": 403, "servingHostnamePublic": False}
+    expected = {"servingHostnamePublic": False}
     if not context.operatorIpRanges:
         expected = {"storage": (403, "AuthorizationFailure"), "keyVault": (403, "ForbiddenByConnection"),
                     "acr": 403, **expected}
@@ -233,11 +247,54 @@ def test_public_network_cannot_reach_data_or_serving_backends(live_context):
                                 "https://vault.azure.net")
         found["keyVault"] = (status, json.loads(body or b"{}").get("error", {}).get("innererror", {}).get("code"))
         found["acr"], _, _ = probe(f"https://{live_context.acrLoginServer}/v2/")
-    found["foundry"], _, _ = probe(f"{live_context.foundryEndpoint.rstrip('/')}/models",
-                                   "https://cognitiveservices.azure.com")
     serving = addresses(live_context.privateServingHostname)
     found["servingHostnamePublic"] = any(not address.is_private for address in serving)
     assert found == expected
+
+
+FOUNDRY_RESOURCE = "https://cognitiveservices.azure.com"
+# What a Foundry (AIServices) account returns to a public-network request when public access is disabled. Verified
+# live: the same token and GET /models returned 200 through the private endpoint and this from the public network.
+FOUNDRY_PUBLIC_REJECTION = (401, "PermissionDenied")
+FOUNDRY_DATA_ACTIONS = {"*", "Microsoft.CognitiveServices/*"}
+
+
+def grants_foundry_data_access(definitions):
+    """Whether a role definition lets the probe principal call any Foundry data-plane operation.
+
+    Foundry answers a principal without a data role with the same 401 PermissionDenied it uses for a public-network
+    request, so the probe only shows a network rejection when the principal holds such a role (for example Cognitive
+    Services User on the account). Narrower roles are not accepted, because the probe path's data action is not pinned.
+    """
+    return any(
+        FOUNDRY_DATA_ACTIONS & set(permission.get("dataActions") or ())
+        for definition in definitions
+        for permission in definition["properties"]["permissions"]
+    )
+
+
+def token_object_id(token):
+    payload = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["oid"]
+
+
+def test_public_network_cannot_reach_foundry(live_context):
+    host = urlsplit(live_context.foundryEndpoint).hostname
+    if any(address.is_private for address in addresses(host)):
+        pytest.skip("not executed: this host resolves private endpoints; run -k public_network outside the VNet")
+
+    token = access_token(FOUNDRY_RESOURCE)
+    assignments = az("role", "assignment", "list", "--assignee", token_object_id(token),
+                     "--scope", foundry_account(live_context)["id"], "--include-inherited", "--include-groups")
+    definitions = [az("rest", "--method", "get", "--uri",
+                      f"https://management.azure.com{assignment['roleDefinitionId']}?api-version=2022-04-01")
+                   for assignment in assignments]
+    if not grants_foundry_data_access(definitions):
+        pytest.skip("not executed: the probe principal has no Foundry data role, so a 401 would not show the network "
+                    "rule; grant it Cognitive Services User on the Foundry account to run this probe")
+
+    status, _, body = probe(f"{live_context.foundryEndpoint.rstrip('/')}/models", token=token)
+    assert (status, json.loads(body or b"{}").get("error", {}).get("code")) == FOUNDRY_PUBLIC_REJECTION
 
 
 def test_only_the_serving_gateway_has_a_load_balancer_address_and_it_is_private(cluster):
@@ -344,15 +401,42 @@ def training_status(context, run_id):
     return json.loads(result.stdout)
 
 
+SHORTFALL = re.compile(r"pod set gpu-workers: [^;]*insufficient quota for \S+ in flavor training-gpu")
+
+
+def worker_quota_shortfall(messages):
+    """Whether Kueue reported the GPU workers exceeding the training-gpu flavor quota.
+
+    Kueue names the first short resource it checks (cpu, memory or the GPU, in map order), and a requeue resumes at
+    the next flavor, so the Workload condition can end on the head pod set's flavor mismatch instead. The Workload's
+    Pending events keep every attempt's message.
+    """
+    return any(SHORTFALL.search(message) for message in messages)
+
+
+def pending_messages(context, run_id):
+    workloads = {
+        workload["metadata"]["name"]
+        for workload in kubectl_json(context, "-n", TRAINING, "get", "workloads")["items"]
+        if any(owner["kind"] == "RayJob" and owner["name"] == run_id
+               for owner in workload["metadata"].get("ownerReferences", []))
+    }
+    events = kubectl_json(context, "-n", TRAINING, "get", "events", "--field-selector", "involvedObject.kind=Workload")
+    return [event["message"] for event in events["items"]
+            if event["involvedObject"]["name"] in workloads and event["reason"] == "Pending"]
+
+
 def test_training_above_the_queue_quota_waits_and_never_reaches_serving_gpus(cluster, over_quota_job):
     deadline = time.monotonic() + QUEUE_WAIT_SECONDS
     while True:
         report = training_status(cluster, over_quota_job)
         assert report["state"] == "queued", report
-        if GPU in report["detail"]:
+        messages = pending_messages(cluster, over_quota_job)
+        if worker_quota_shortfall(messages):
             break
         if time.monotonic() > deadline:
-            pytest.fail(f"Kueue did not report the {GPU} shortfall within {QUEUE_WAIT_SECONDS}s: {report}")
+            pytest.fail(f"Kueue did not report the GPU worker quota shortfall within {QUEUE_WAIT_SECONDS}s: "
+                        f"{report}, Pending events: {messages}")
         time.sleep(5)
 
     assert kubectl_json(cluster, "-n", TRAINING, "get", "rayjob", over_quota_job)["spec"]["suspend"] is True

@@ -54,7 +54,7 @@ VNet에 연결된 관리 호스트 없이 운영자 PC에서 배포와 live 검�
 | `AZURE_LOCATION` | 배포 리전. A100 Spot 용량, APIM Standard v2, Foundry 모델을 모두 제공하는 리전 |
 | `OPERATOR_IP_RANGES` | 운영자 PC의 공용 IPv4 CIDR, 쉼표 구분(예: `203.0.113.10/32`). 프록시·VPN을 쓰면 실제 송신 주소를 확인한다 |
 | `AKS_ADMIN_GROUP_OBJECT_ID`, `MODEL_DEVELOPER_GROUP_OBJECT_ID` | Entra 그룹 object ID |
-| `APIM_PUBLISHER_EMAIL`, `APIM_PUBLISHER_NAME` | APIM 게시자 정보. 이름 기본값 `AI Platform Team` |
+| `APIM_PUBLISHER_EMAIL`, `APIM_PUBLISHER_NAME` | APIM 게시자 정보. 이름 기본값 `AI Platform Team`. 이메일은 포털에 로그인하지 않는 팀 공용 주소(같은 이메일의 Entra 사용자는 포털 가입 실패) |
 | `PRIVATE_SERVING_HOSTNAME`, `PRIVATE_SERVING_CA_THUMBPRINT` | 서빙 호스트 이름, 사설 CA 지문(공용 CA면 생략) |
 | `FOUNDRY_DEPLOYMENT_NAME`, `FOUNDRY_MODEL_FORMAT`, `FOUNDRY_MODEL_NAME`, `FOUNDRY_MODEL_VERSION`, `FOUNDRY_DEPLOYMENT_SKU`, `FOUNDRY_DEPLOYMENT_CAPACITY` | Foundry 모델 배포. 형식 기본값 `OpenAI` |
 | `PLATFORM_PREFIX` | 리소스 이름 접두사. 기본값 `aifpval` |
@@ -195,12 +195,13 @@ scripts/preflight.sh --context outputs/deployment.json --certificate serving-cha
 | `test_backend_settings_turn_off_public_access` | Storage, Key Vault, ACR, Foundry 공용 네트워크 `Disabled`. Storage·Key Vault·ACR 기본 동작 `Deny`, IP 규칙 없음, Storage·Key Vault 신뢰 서비스 우회 없음, ACR export 비활성. Storage Shared Key와 Blob 공개 접근, ACR 관리자 계정, Foundry 로컬 인증, AKS 로컬 계정 비활성. AKS 사설 클러스터이며 공용 FQDN 없음 |
 | 같은 테스트(검증 프로필) | ACR 공용 네트워크 `Enabled`, 기본 동작 `Deny`, IP 규칙이 `operatorIpRanges`와 정확히 같음. Storage·Key Vault 공용 네트워크 `SecuredByPerimeter`, 기본 동작 `Deny`, IP 규칙 없음. AKS 공용 API 서버이며 허용 IP 범위가 `operatorIpRanges`와 같음. ACR export 활성(공용 접근 중에는 비활성 불가). Foundry와 나머지 인증 항목은 기본 배포와 같음 |
 | `test_storage_and_key_vault_admit_only_the_profile_public_access` | 사전 점검의 `access.storage`, `access.keyvault`와 같은 검사가 둘 다 PASS. 기본 배포는 `Disabled`, 검증 프로필은 Enforced 경계가 `operatorIpRanges`만 허용 |
-| `test_public_network_cannot_reach_data_or_serving_backends` | 공용망에서 Storage 403 `AuthorizationFailure`, Key Vault 403 `ForbiddenByConnection`, ACR 403, Foundry 403. 서빙 호스트 이름은 해석되지 않거나 사설 주소만 반환. 검증 프로필은 실행 위치가 허용 범위 안이므로 Foundry와 서빙 호스트 이름만 확인하고, IP 규칙과 경계 규칙은 위 설정 검사가 확인한다 |
+| `test_public_network_cannot_reach_data_or_serving_backends` | 공용망에서 Storage 403 `AuthorizationFailure`, Key Vault 403 `ForbiddenByConnection`, ACR 403. 서빙 호스트 이름은 해석되지 않거나 사설 주소만 반환. 검증 프로필은 실행 위치가 허용 범위 안이므로 서빙 호스트 이름만 확인하고, IP 규칙과 경계 규칙은 위 설정 검사가 확인한다 |
+| `test_public_network_cannot_reach_foundry` | 공용망에서 Foundry `GET /models`가 401 `PermissionDenied`. 실행 주체에게 Foundry 데이터 역할(예: `Cognitive Services User`)이 없으면 "not executed"로 skip한다 |
 | `test_only_the_serving_gateway_has_a_load_balancer_address_and_it_is_private` | LoadBalancer Service는 `platform-gateway`에만 있고 주소는 `privateServingIp` 하나. 학습·서빙 namespace에 LoadBalancer, NodePort 없음 |
 | `test_unchanged_training_rayjob_passes_admission` | 수정하지 않은 학습 RayJob이 서버 dry-run 통과(대조군) |
 | `test_training_rayjob_cannot_target_the_serving_pool` | 작업자에 serving nodeSelector 또는 serving toleration을 넣으면 `ai-platform-rayjob-queue` 정책이 거부 |
 | `test_training_pod_cannot_be_placed_on_the_serving_pool` | 학습 namespace의 serving 배치 Pod를 `ai-platform-pod-placement` 정책이 거부 |
-| `test_training_above_the_queue_quota_waits_and_never_reaches_serving_gpus` | ClusterQueue `training` GPU quota보다 작업자 1개 많은 RayJob이 `queued` 상태로 `nvidia.com/gpu` 부족을 보고하고, suspend 유지, Pod 미생성. 학습 Pod가 serving 노드에 없음 |
+| `test_training_above_the_queue_quota_waits_and_never_reaches_serving_gpus` | ClusterQueue `training` GPU quota보다 작업자 1개 많은 RayJob이 `queued` 상태이고, Workload `Pending` 이벤트가 `gpu-workers` pod set의 `training-gpu` quota 부족을 보고. suspend 유지, Pod 미생성. 학습 Pod가 serving 노드에 없음 |
 
 * GPU를 사용하지 않는다. 배치 검사는 서버 dry-run이고, quota 초과 RayJob은 Kueue가 승인하지 않는다.
 * quota 초과 RayJob `live-over-quota-<임의값>`은 테스트 종료 시 삭제한다. 중단되어 남았으면 [10의 정리 절차](10-operations-and-cleanup.md#정리)로 삭제한다.
@@ -212,6 +213,12 @@ scripts/preflight.sh --context outputs/deployment.json --certificate serving-cha
 ```
 
 * 기대 오류 코드는 네트워크 규칙 거부를 뜻한다. 권한 부족(`AuthorizationPermissionMismatch`)이나 인증 누락(401)이면 실패로 보고한다.
+* Foundry(AIServices)는 공용망 요청을 403이 아니라 401 `PermissionDenied`로 거부한다. 데이터 역할이 없는 주체도 같은 응답을 받으므로, Foundry 검사는 실행 주체의 역할 할당에서 데이터 역할을 먼저 확인한다. 2026-12-11 live 검증에서 같은 토큰으로 `GET /models`가 VNet 안(사설 엔드포인트)에서는 200, 공용망에서는 401 `PermissionDenied`였다.
+* Kueue는 quota 초과 메시지에 먼저 확인한 부족 자원(`cpu`, `memory`, `nvidia.com/gpu` 중 하나)을 적는다. 재시도 때 다음 flavor부터 확인하므로 Workload 조건 메시지가 `head` pod set의 flavor 불일치(`flavor training-gpu doesn't match node affinity`)로 바뀔 수 있다. `scripts.status`의 `queued` 상세가 이 메시지이면 Workload 이벤트에서 실제 부족 자원을 확인한다.
+
+```bash
+kubectl --context "$AKS_NAME" -n model-training get events --field-selector involvedObject.kind=Workload
+```
 
 ### 학습-서빙 종단
 

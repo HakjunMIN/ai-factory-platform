@@ -5,7 +5,13 @@ import json
 import pytest
 
 from scripts.lib.context import load_context
-from tests.live.test_isolation import backend_settings, expected_backend_settings, public_probe_expectation
+from tests.live.test_isolation import (
+    backend_settings,
+    expected_backend_settings,
+    grants_foundry_data_access,
+    public_probe_expectation,
+    worker_quota_shortfall,
+)
 from tests.test_context import outputs
 
 OPERATOR = ["20.30.40.50/32", "20.31.0.0/16"]
@@ -74,5 +80,37 @@ def test_public_probe_drops_only_the_endpoints_the_operator_is_allowed_to_reach(
     private = public_probe_expectation(context(tmp_path))
     operator = public_probe_expectation(context(tmp_path, operatorIpRanges=OPERATOR))
     assert private == {"storage": (403, "AuthorizationFailure"), "keyVault": (403, "ForbiddenByConnection"),
-                       "acr": 403, "foundry": 403, "servingHostnamePublic": False}
-    assert operator == {"foundry": 403, "servingHostnamePublic": False}
+                       "acr": 403, "servingHostnamePublic": False}
+    assert operator == {"servingHostnamePublic": False}
+
+
+def role(*data_actions):
+    return {"properties": {"permissions": [{"actions": [], "dataActions": list(data_actions)}]}}
+
+
+@pytest.mark.parametrize(("definitions", "granted"), [
+    ([role("Microsoft.CognitiveServices/*")], True),
+    ([role(), role("*")], True),
+    ([role()], False),
+    ([role("Microsoft.CognitiveServices/accounts/OpenAI/*/read")], False),
+    ([], False),
+])
+def test_foundry_probe_needs_a_data_role_so_only_the_network_can_refuse_it(definitions, granted):
+    assert grants_foundry_data_access(definitions) is granted
+
+
+@pytest.mark.parametrize(("messages", "reported"), [
+    (["couldn't assign flavors to pod set gpu-workers: flavor training-cpu doesn't match node affinity, insufficient "
+      "quota for nvidia.com/gpu in flavor training-gpu, previously considered podsets requests (0) + current podset "
+      "request (3) > maximum capacity (2)"], True),
+    (["couldn't assign flavors to pod set head: flavor training-gpu doesn't match node affinity",
+      "couldn't assign flavors to pod set gpu-workers: flavor training-cpu doesn't match node affinity, insufficient "
+      "quota for memory in flavor training-gpu, previously considered podsets requests (0) + current podset request "
+      "(540Gi) > maximum capacity (360Gi)"], True),
+    (["couldn't assign flavors to pod set head: flavor training-gpu doesn't match node affinity"], False),
+    (["couldn't assign flavors to pod set head: insufficient quota for cpu in flavor training-gpu; couldn't assign "
+      "flavors to pod set gpu-workers: flavor training-cpu doesn't match node affinity"], False),
+    ([], False),
+])
+def test_queue_wait_is_read_from_the_gpu_worker_quota_shortfall(messages, reported):
+    assert worker_quota_shortfall(messages) is reported
