@@ -71,7 +71,7 @@ description: 사설 AKS 클러스터, 학습·서빙 노드 풀 분리, KubeRay�
 
 * 근거 문서: [KubeRay 확장 개요](https://learn.microsoft.com/azure/aks/kuberay-overview), [관리형 Kueue 확장 개요](https://learn.microsoft.com/azure/aks/managed-kueue-extension-overview)
 * Bicep 리소스는 `Microsoft.KubernetesConfiguration/extensions@2024-11-01`, cluster scope, release train `preview`, `autoUpgradeMinorVersion: true`다. 버전은 고정하지 않는다.
-* 두 확장은 마지막 노드 풀(`servepool`) 뒤에 만든다. Kueue 확장은 KubeRay 확장 뒤에 만든다. 노드 풀 작업과 확장 설치가 겹치지 않게 하기 위해서다.
+* 두 확장은 모든 노드 풀(`cpupool`, `trainpool`, `servepool`) 뒤에 만든다. GPU 풀을 만들지 않는 배포(`enableGpu=false`)에서도 `cpupool` 뒤에 만든다. Kueue 확장은 KubeRay 확장 뒤에 만든다. 노드 풀 작업과 확장 설치가 겹치지 않게 하기 위해서다.
 * 제약
   * 미리 보기 기능이다. SLA가 없고 운영 환경 사용은 권장되지 않는다.
   * Kubernetes 1.34 이상, 관리 ID 클러스터, `Microsoft.KubernetesConfiguration` 공급자 등록, Azure CLI `k8s-extension` 1.9.3 이상이 필요하다.

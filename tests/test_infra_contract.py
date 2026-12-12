@@ -245,9 +245,11 @@ def test_kuberay_and_kueue_are_aks_managed_extensions():
         assert properties["autoUpgradeMinorVersion"] is True
         assert "version" not in properties
     # Managed Kueue builds flavors from user nodes and Kueue manages Ray workloads, so it follows the pools and KubeRay.
-    assert any("'servepool')" in item for item in extensions["microsoft.kueue"]["dependsOn"])
+    # ARM drops dependencies on skipped conditional pools, so each pool is listed and the CPU pool still orders a CPU-only deployment.
+    for extension_type in extensions:
+        for pool in ("cpupool", "trainpool", "servepool"):
+            assert any(f"'{pool}')" in item for item in extensions[extension_type]["dependsOn"]), (extension_type, pool)
     assert any("'kuberay')" in item for item in extensions["microsoft.kueue"]["dependsOn"])
-    assert any("'servepool')" in item for item in extensions["microsoft.kuberay"]["dependsOn"])
     assert compiled()["parameters"]["kubernetesVersion"]["metadata"]["description"].endswith("Must be 1.34 or later for the managed KubeRay and Kueue extensions.")
 
 

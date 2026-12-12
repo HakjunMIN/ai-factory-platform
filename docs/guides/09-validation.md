@@ -428,7 +428,7 @@ KubeRay·Kueue를 Helm 설치에서 AKS 관리형 확장(`kuberay` `1.7.0-aks.0.
 | 영역 | 내용 |
 |------|------|
 | 학습-서빙 검사 | 실행 시간이 Entra 토큰 수명을 넘으면 마지막 호출이 401로 실패했다. `caller_token`이 만료 2분 전부터 `az account get-access-token --scope <audience>/.default`로 토큰을 다시 받는다 |
-| 게이트웨이 검사 | 모델 게시 직후 APIM 정책 반영 전(2~9초)에 호출해 실패할 수 있었다. `wait_until_served`가 모델 목록에 나타날 때까지 기다린다 |
+| 게이트웨이 검사 | 검사용 API와 구독을 만든 직후 게이트웨이에 반영되기 전에 호출하면 404나 구독 키 401로 실패할 수 있었다. `wait_until_served`가 이 두 응답이 사라질 때까지 최대 180초 기다린다 |
 | 운영 지표 | 관리형 Kueue 지표 엔드포인트가 인증 없는 HTTP라 ServiceMonitor를 HTTP `http` 포트로 바꾸고 토큰 수집 권한을 지웠다 |
 
 * 관찰
