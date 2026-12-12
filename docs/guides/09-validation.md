@@ -360,6 +360,7 @@ Baseline from this client, prompt and load; not an SLO.
   * Log Analytics: [10. 로그 조회](10-operations-and-cleanup.md#로그-조회)의 KQL 4종 실행 확인. `correlation_id`는 `AppRequests`의 `Properties["Request Id"]`에 기록된다.
   * Prometheus 경고 규칙 2종이 `for` 값 `PT10M`, `PT60M`으로 적용됨
   * vLLM 지표: [10. 지표 조회](10-operations-and-cleanup.md#지표-조회)의 서빙 쿼리 8종이 값을 반환했다. Ray 2.55.1은 이름에 단위 접미사 `_1`을 붙여 내보낸다(`ray_vllm_num_requests_waiting_1`).
+  * APIM 알림: 한 호출자가 `qwen-finetuned`에 동시 8로 150초 동안 요청했다. 200 응답 210건, 429 응답 3,135건(호출자·모델별 분당 60건 제한)이었고 `model-api-429` 알림이 Sev3 `Fired`로 기록됐다([10. 기본 알림](10-operations-and-cleanup.md#기본-알림)).
 * live 검증에서 발견해 수정한 결함
 
 | 커밋 | 영역 | 내용 |
@@ -387,7 +388,7 @@ Baseline from this client, prompt and load; not an SLO.
   * 기본 배포([example.bicepparam](../../infra/parameters/example.bicepparam))의 사설 전용 구성과 사설 API 서버 접속
   * 4 GPU 학습, 정규 가격 GPU 노드
   * 게이트웨이 live 9건, 학습-서빙 자동 검사
-  * `ServingRequestsWaiting` 알림 발생: 동시 12 부하에서도 대기 요청이 0이었다.
+  * `ServingRequestsWaiting` 알림 발생: 동시 12 부하에서도 대기 요청이 0이었다. 한 호출자의 부하는 APIM rate limit에 먼저 걸려 엔진 대기열을 만들지 못한다.
   * 테스트 콘솔의 authorization code 로그인 성공 경로
 
 ## 다음 단계

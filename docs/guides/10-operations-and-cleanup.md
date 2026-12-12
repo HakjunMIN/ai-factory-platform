@@ -279,7 +279,8 @@ scripts/cleanup.sh outputs/deployment.json rayjob "$RUN_ID" --dry-run
 scripts/cleanup.sh outputs/deployment.json rayjob "$RUN_ID"
 ```
 
-* `--dry-run` 출력 형식: `would run: kubectl delete rayjob <이름> --namespace model-training --context <AKS 이름>`
+* `--dry-run` 출력 형식: `would run: kubectl delete rayjob <이름> --namespace model-training --context <AKS 이름> --wait=false`
+  * `--wait=false`: 삭제 요청만 보내고 finalizer 처리를 기다리지 않는다.
 * 실제 삭제 출력 형식: `deleted: <실행한 명령>`
 * 거부 출력 형식: `cleanup refused: <사유>`
 * AKS 모델이 공개 중이면 RayService를 삭제하지 않는다. 카탈로그에서 공개를 해제하고 정책을 다시 적용한 뒤 삭제한다([07. 공개 해제와 revision 변경](07-developer-portal.md#공개-해제와-revision-변경)).
@@ -428,8 +429,15 @@ az group delete --name <리소스 그룹>
     * 부하: 게이트웨이 경유 요청 96건, 동시 12, 96건 성공
     * 처리 중 요청 최대 12, 대기 요청 0, KV 캐시 사용률 최대 0.0045, 엔진 TTFT p90 0.039초
     * 처음 문서와 `ServingRequestsWaiting` 규칙에 쓴 이름(`_1` 없음)은 시계열이 없었다. 이름을 고쳤다([09. 결함과 수정](09-validation.md#azure-live-검증-기록)).
+    * gauge 수집 간격: 부하 중에는 30초마다 값이 들어왔고, 부하가 끝난 뒤 값 0이 한 번 기록된 다음 시계열이 끊겼다. 대기 기간에는 순간 조회가 빈 결과를 반환한다.
+  * `model-api-429` 알림 발생
+    * 부하: 한 호출자가 `qwen-finetuned`에 동시 8로 150초 동안 요청. 200 응답 210건, 429 응답 3,135건
+    * APIM `Requests` 지표에 429 3,135건이 기록됐고 알림이 Sev3 `Fired`로 기록됐다. 메일 수신자가 없는 구성이라 알림 목록에서 확인했다.
+  * 정리 명령: 완료된 RayJob의 `--dry-run` 계획 출력, 공개 중인 `qwen-finetuned`가 쓰는 RayService 삭제 거부(종료 코드 1)
 * 확인하지 않은 항목
   * `ServingRequestsWaiting` 알림 발생: 동시 12 부하에서도 대기 요청이 0이어서 발생 조건을 만들지 못했다.
+    * 한 호출자는 모델별 분당 60건 제한(`modelApiCallsPerMinute`)에 먼저 걸린다. 동시 8 부하에서도 처리 중 요청 최대 8, 대기 요청 0이었다.
+    * 발생 조건을 만들려면 여러 호출자로 부하를 나누거나 클러스터 안에서 서빙 엔드포인트를 직접 호출해야 한다.
   * Event Grid `MonitorAlert` 대상의 인증서 만료 알림 생성: 만료 30일 전 이벤트가 필요하다.
 
 ## 다음 단계
