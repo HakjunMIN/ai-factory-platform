@@ -542,3 +542,11 @@ def test_inference_lock_keeps_the_fastapi_ray_serve_llm_is_tested_with():
     assert (pins["fastapi"], pins["starlette"]) == ("0.121.0", "0.49.1")
     compile_input = (ROOT / "samples/serving/requirements.in").read_text()
     assert "\nfastapi==0.121.0\n" in compile_input and "\nstarlette==0.49.1\n" in compile_input
+
+
+def test_inference_lock_keeps_the_protobuf_ray_serve_is_tested_with():
+    # Ray 2.55.1 reads FieldDescriptor.label when the Serve controller decodes a deployment config. protobuf 7 removed
+    # that attribute and the application fails with "'FieldDescriptor' object has no attribute 'label'". Ray 2.55.1
+    # locks vLLM 0.18.0 with protobuf 5.29.6.
+    assert lock(ROOT / "samples/serving/requirements.txt")["protobuf"] == "5.29.6"
+    assert "\nprotobuf==5.29.6\n" in (ROOT / "samples/serving/requirements.in").read_text()

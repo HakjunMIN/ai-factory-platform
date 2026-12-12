@@ -16,6 +16,9 @@
 # serve.ingress pickles the OpenAI app after include_router. With FastAPI 0.165.1 and Starlette 1.10.0 the included
 # router holds a threading.Lock and the Serve application fails with "Failed to serialize the ASGI app". Ray 2.55.1
 # locks vLLM 0.18.0 with FastAPI 0.121.0 and Starlette 0.49.1 (python/deplocks/llm), so the lock keeps that pair.
+# The Serve controller in Ray 2.55.1 reads FieldDescriptor.label when it decodes a deployment config; protobuf 7
+# removed it and the application fails with "'FieldDescriptor' object has no attribute 'label'". The same Ray lock
+# pins protobuf 5.29.6.
 ray[default,data,serve,llm]==2.55.1
 vllm==0.18.0
 torch==2.10.0
@@ -26,3 +29,4 @@ azure-storage-blob==12.31.1
 boto3==1.44.18
 fastapi==0.121.0
 starlette==0.49.1
+protobuf==5.29.6

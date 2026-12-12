@@ -52,9 +52,9 @@ flashinfer-python==0.6.6
 frozenlist==1.8.0
 fsspec==2026.9.0
 gguf==0.19.0
-google-api-core==2.45.0
+google-api-core==2.33.0
 google-auth==2.63.3
-googleapis-common-protos==1.76.0
+googleapis-common-protos==1.75.0
 grpcio==1.86.0
 h11==0.16.0
 hf-transfer==0.1.9
@@ -151,8 +151,8 @@ pooch==1.9.0
 prometheus-client==0.26.0
 prometheus-fastapi-instrumentator==7.1.0
 propcache==0.5.4
-proto-plus==1.29.0
-protobuf==7.36.2
+proto-plus==1.28.2
+protobuf==5.29.6
 psutil==7.2.2
 py-cpuinfo==9.0.0
 py-spy==0.4.4
