@@ -195,7 +195,7 @@ resource clusterAlerts 'Microsoft.AlertsManagement/prometheusRuleGroups@2023-03-
     rules: [
       {
         alert: 'ServingRequestsWaiting'
-        expression: 'max by (cluster, model_name) (ray_vllm_num_requests_waiting) > ${servingWaitingRequests}'
+        expression: 'max by (cluster, model_name) (ray_vllm_num_requests_waiting_1) > ${servingWaitingRequests}'
         for: 'PT10M'
         severity: 3
         enabled: true

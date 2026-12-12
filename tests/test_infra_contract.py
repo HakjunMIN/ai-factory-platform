@@ -569,7 +569,7 @@ def test_default_alerts_cover_serving_errors_latency_quota_gpu_queue_and_certifi
 
     (rule_group,) = of_type(alerts, "Microsoft.AlertsManagement/prometheusRuleGroups")
     expressions = " ".join(rule["expression"] for rule in rule_group["properties"]["rules"])
-    assert "ray_vllm_num_requests_waiting" in expressions
+    assert "ray_vllm_num_requests_waiting_1" in expressions
     assert "kueue_pending_workloads" in expressions
     assert all("alert" in rule and "record" not in rule for rule in rule_group["properties"]["rules"])
     assert "Microsoft.Insights/actionGroups" in json.dumps(rule_group["properties"]["rules"])
@@ -586,6 +586,17 @@ def test_default_alerts_cover_serving_errors_latency_quota_gpu_queue_and_certifi
         "Microsoft.KeyVault.CertificateNearExpiry",
         "Microsoft.KeyVault.CertificateExpired",
     }
+
+
+def test_vllm_metric_queries_use_the_names_ray_exports():
+    # Ray 2.55 records every metric through OpenTelemetry with unit "1", and its Prometheus exporter
+    # appends the unit: vllm:num_requests_waiting is scraped as ray_vllm_num_requests_waiting_1.
+    (rule_group,) = of_type(module("alerts"), "Microsoft.AlertsManagement/prometheusRuleGroups")
+    expressions = " ".join(rule["expression"] for rule in rule_group["properties"]["rules"])
+    guide = (ROOT / "docs/guides/10-operations-and-cleanup.md").read_text()
+    names = set(re.findall(r"\bray_vllm_\w+", expressions + guide))
+    assert names
+    assert [name for name in names if not re.fullmatch(r"ray_vllm_\w+?_1(_bucket|_sum|_count|_total)?", name)] == []
 
 
 def test_alert_levels_are_operator_inputs_not_slos():

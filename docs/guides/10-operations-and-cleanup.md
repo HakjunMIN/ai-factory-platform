@@ -75,21 +75,31 @@ kubectl --context "$AKS_NAME" -n kube-system port-forward <ama-metrics replica P
 
 * 조회 위치: Azure Monitor 작업 영역 `<namePrefix>-amw`의 Prometheus explorer
 * 관리형 Prometheus는 모든 시계열에 `cluster` 레이블을 붙인다.
-* Ray는 vLLM 지표 이름의 `vllm:`을 `ray_vllm_`로 바꿔 내보낸다. 모델은 `model_name` 레이블로 구분한다.
-* 카운터는 `_total` 접미사 여부를 확인하지 않았으므로 이 문서에서 쓰지 않는다. 히스토그램의 `_bucket`, `_sum`, `_count`와 gauge를 쓴다.
+* Ray는 vLLM 지표를 OpenTelemetry로 기록하고, Prometheus로 내보낼 때 이름에 단위 `1`을 붙인다.
+  * 예: vLLM `vllm:num_requests_waiting` → `ray_vllm_num_requests_waiting_1`
+  * 히스토그램은 `_1_bucket`, `_1_sum`, `_1_count`, 카운터는 `_1_total`로 끝난다.
+  * 모델은 `model_name` 레이블로 구분한다.
+  * 확인 환경: Ray 2.55.1, vLLM 0.18.0. Ray 버전을 바꾸면 이름을 다시 확인한다.
+* gauge(처리 중 요청, 대기 요청, KV 캐시 사용률)는 엔진이 요청을 처리하는 동안에만 시계열이 있다.
+  * Ray는 수집할 때마다 gauge 값을 비우고, 엔진은 요청이 없으면 값을 다시 기록하지 않는다.
+  * 지난 구간의 값은 `max_over_time`으로 조회한다.
+* 히스토그램 p90은 버킷 경계 안에서 보간한 값이다.
+  * 예: 엔진 대기열 시간의 첫 버킷 경계는 0.3초다. 모든 요청이 0.3초 안에 처리되면 p90은 0.27로 나온다.
 
 ### 서빙
 
 | 목적 | PromQL |
 |------|------|
-| 첫 토큰 지연(TTFT) p90, 5분 | `histogram_quantile(0.9, sum by (le, model_name) (rate(ray_vllm_time_to_first_token_seconds_bucket[5m])))` |
-| 토큰 간 지연 p90, 5분 | `histogram_quantile(0.9, sum by (le, model_name) (rate(ray_vllm_inter_token_latency_seconds_bucket[5m])))` |
-| 엔진 대기열 시간 p90, 5분 | `histogram_quantile(0.9, sum by (le, model_name) (rate(ray_vllm_request_queue_time_seconds_bucket[5m])))` |
-| 처리 중 요청 | `sum by (model_name) (ray_vllm_num_requests_running)` |
-| 대기 요청 | `sum by (model_name) (ray_vllm_num_requests_waiting)` |
-| KV 캐시 사용률(0~1) | `max by (model_name) (ray_vllm_kv_cache_usage_perc)` |
-| 시간당 생성 토큰 | `sum by (model_name) (increase(ray_vllm_request_generation_tokens_sum[1h]))` |
-| 시간당 입력 토큰 | `sum by (model_name) (increase(ray_vllm_request_prompt_tokens_sum[1h]))` |
+| 첫 토큰 지연(TTFT) p90, 5분 | `histogram_quantile(0.9, sum by (le, model_name) (rate(ray_vllm_time_to_first_token_seconds_1_bucket[5m])))` |
+| 토큰 간 지연 p90, 5분 | `histogram_quantile(0.9, sum by (le, model_name) (rate(ray_vllm_inter_token_latency_seconds_1_bucket[5m])))` |
+| 엔진 대기열 시간 p90, 5분 | `histogram_quantile(0.9, sum by (le, model_name) (rate(ray_vllm_request_queue_time_seconds_1_bucket[5m])))` |
+| 처리 중 요청, 최근 10분 최대 | `max by (model_name) (max_over_time(ray_vllm_num_requests_running_1[10m]))` |
+| 대기 요청, 최근 10분 최대 | `max by (model_name) (max_over_time(ray_vllm_num_requests_waiting_1[10m]))` |
+| KV 캐시 사용률(0~1), 최근 10분 최대 | `max by (model_name) (max_over_time(ray_vllm_kv_cache_usage_perc_1[10m]))` |
+| 시간당 생성 토큰 | `sum by (model_name) (increase(ray_vllm_generation_tokens_1_total[1h]))` |
+| 시간당 입력 토큰 | `sum by (model_name) (increase(ray_vllm_prompt_tokens_1_total[1h]))` |
+
+* vLLM TTFT는 엔진에 요청이 도착한 시점부터 잰다. APIM과 Ray Serve 경유 시간을 포함한 지연은 [measure.py](../../samples/client/measure.py)로 확인한다([09. 지연 측정](09-validation.md#지연-측정)).
 
 * 대기 요청이 계속 늘고 KV 캐시 사용률이 1에 가까우면 서빙 GPU가 포화 상태다. RayService replica 또는 서빙 노드를 늘린다([05. 서빙](05-serving.md)).
 * 학습 GPU는 설계상 사용률이 100%에 가까우므로 서빙 포화는 대기 요청으로 판단한다.
@@ -217,7 +227,7 @@ AppRequests
 | `<namePrefix>-model-api-5xx` | APIM `Requests`, `GatewayResponseCode` 500~504 합계 초과 | 2 | 1분마다, 5분 창 | `alertServerErrorsPer5Minutes`(10) |
 | `<namePrefix>-model-api-429` | APIM `Requests`, `GatewayResponseCode` 429 합계 초과 | 3 | 1분마다, 5분 창 | `alertThrottledPer5Minutes`(50) |
 | `<namePrefix>-model-api-backend-latency` | APIM `BackendDuration` 평균 초과 | 3 | 5분마다, 15분 창 | `alertBackendDurationMs`(60000) |
-| `ServingRequestsWaiting` | `max by (cluster, model_name) (ray_vllm_num_requests_waiting)` 초과 | 3 | 10분 지속 | `alertServingWaitingRequests`(10) |
+| `ServingRequestsWaiting` | `max by (cluster, model_name) (ray_vllm_num_requests_waiting_1)` 초과 | 3 | 10분 지속 | `alertServingWaitingRequests`(10) |
 | `TrainingWorkloadsPending` | `sum by (cluster, cluster_queue) (kueue_pending_workloads) > 0` | 3 | 지정 시간 지속 | `alertTrainingQueueMinutes`(60분) |
 | 인증서 만료 | Key Vault `CertificateNearExpiry`, `CertificateExpired` 이벤트 | Sev2 | 이벤트 발생 시 | 없음 |
 
