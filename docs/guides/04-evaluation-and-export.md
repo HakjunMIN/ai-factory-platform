@@ -14,7 +14,7 @@ description: 학습 adapter를 고정 base 모델에 병합하고 viggo test spl
   * 추론 이미지(평가와 Task 6 서빙 공용): [Dockerfile](../../samples/serving/Dockerfile), [requirements.in](../../samples/serving/requirements.in),
     [requirements.txt](../../samples/serving/requirements.txt), [.dockerignore](../../.dockerignore)
   * RayJob 공통 실행 함수: [runtime.py](../../samples/common/runtime.py)
-* 현재 상태: 단위 테스트, 렌더링, 실제 viggo test split 파싱까지 검증했다. 이미지 build·push, Azure 업로드, GPU 병합·평가는 승인 전 수행하지 않는다.
+* 현재 상태: 단위 테스트, 렌더링, 실제 viggo test split 파싱을 검증했다. 검증 프로필 Azure 배포에서 이미지 build·push, Spot A100 GPU 병합·평가·게시까지 실행했다(아래 [Azure live 검증 결과](#azure-live-검증-결과)).
 * 선행 조건
   * [03. 분산 LoRA 학습](03-training.md) 완료, `artifacts/training/<run-id>/manifest.json` 게시
   * `outputs/deployment.json`, `enableGpu=true` 배포, VNet에 연결된 관리 호스트, 모델 개발자 그룹 구성원
@@ -107,6 +107,8 @@ echo "$INFERENCE_IMAGE"
 ```
 
 * 빌드 컨텍스트, 사내 PyPI 미러, 태그와 잠금 규칙은 [03. 학습 이미지 빌드](03-training.md#학습-이미지-빌드)와 같다.
+* 빌드 호스트는 인덱스(`pypi.org`)와 wheel 다운로드 주소(`files.pythonhosted.org`)에 모두 접근해야 한다. 한쪽이 막힌 네트워크에서는 wheel까지 제공하는 사내 미러를 `PIP_INDEX_URL`로 지정한다.
+  torch, vLLM 등 내려받는 wheel이 수 GB이므로 빌드 시간의 대부분이 다운로드다.
 * 이미지에는 `samples/common/`, `samples/evaluation/`, `samples/serving/`만 포함한다. 학습 코드는 포함하지 않는다.
 * 실행 사용자는 65532다. `HOME=/tmp/ai-platform`으로 지정해 vLLM·Triton 캐시가 컨테이너 파일 시스템이 아닌 Pod의 emptyDir에 생성되도록 한다.
 * vLLM은 Ray task 안에서 실행되므로 `VLLM_WORKER_MULTIPROC_METHOD=spawn`을 설정한다. vLLM 사용 통계 전송(`VLLM_NO_USAGE_STATS`, `VLLM_DO_NOT_TRACK`)은 끈다.
@@ -244,13 +246,24 @@ models/serving/<export-id>/
 * 의존성: `uv pip compile`로 lock을 두 번 생성해 229개 항목 일치. `manylinux_2_28` 대상은 vLLM wheel이 없어 해석 실패
 * 학습 코드 공통화: `required_env`, `container_client`, GPU 노드 대기를 [runtime.py](../../samples/common/runtime.py)로 이동. 학습 테스트 전체 통과
 
-### Azure 배포·GPU 실행 후 확인할 항목
+### Azure live 검증 결과
 
-* 이미지 빌드와 `pip check`(기반 이미지의 Ray·certifi와 lock의 호환), ACR push 크기
-* Ray task 안에서 vLLM 0.18.0 엔진 기동(`spawn`), AKS 관리형 GPU 드라이버와 CUDA 12.8 wheel 호환
-* GPU worker Pod의 Workload Identity로 세 컨테이너 접근
-* 병합 시간과 최대 메모리, 작업 공간 디스크 사용량
-* 1,083건 생성 시간과 지표 값, `models/serving/<export-id>/` manifest와 파일 목록
+* 환경: [검증 프로필](09-validation.md#검증-프로필), Spot `Standard_NC24ads_A100_v4`(A100 80GB 1개). 전체 기록은 [09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록)에 있다.
+* 첫 export 실패와 수정
+  * vLLM 엔진 초기화가 fp8 MoE 경로에서 nixl EP 모듈을 import하다 `ModuleNotFoundError: No module named 'nixl_ep_cu12.nixl_ep_cpp_torch210'`로 실패했다.
+  * 원인: `ray[llm]`이 끌어온 nixl 1.5.2에는 torch 2.11 이상용 빌드만 있고 lock의 torch는 2.10.0이다. vLLM은 `nixl_ep` 모듈이 있을 때만 import하므로 패키지가 없으면 이 경로를 건너뛴다.
+  * 수정: lock 생성 명령에 `--no-emit-package`로 nixl 3종을 제외하고 회귀 테스트를 추가했다.
+* 두 번째 export 성공
+  * RayJob 시작부터 완료까지 10분 25초(Spot 노드 확보 포함), vLLM 엔진 초기화 37.5초
+  * Ray task 안에서 vLLM 0.18.0 엔진 기동(`spawn`), AKS 관리형 GPU 드라이버와 CUDA 12.8 wheel 호환 확인
+  * 지표: 1,083건, `exactMatch` 0.8458, `functionMatch` 0.9501, `slotMatch` 0.8587
+  * `artifacts/evaluation/<export-id>/manifest.json`, `models/serving/<export-id>/manifest.json`(파일 15개) 게시. GPU worker Pod의 Workload Identity로 세 컨테이너 읽기·쓰기 확인
+* 이미지 관련 공개 사항
+  * 빌드 호스트에서 `files.pythonhosted.org`에 접근할 수 없어 첫 이미지는 제3자 공개 PyPI 미러로 빌드했다. lock의 버전 고정과 `pip check`는 그대로 적용됐다.
+  * 성공한 export는 그 이미지에서 nixl만 제거한 파생 이미지로 실행했다. 수정된 lock과 패키지 목록이 일치하는 것을 확인했다.
+  * 서빙 검증 중 발견한 boto3 누락([05](05-serving.md#azure-live-검증-결과)) 수정 후에는 저장소 Dockerfile 그대로 사내 미러로 다시 빌드했다.
+* 확인하지 않은 항목
+  * 병합 시간과 최대 메모리, 작업 공간 디스크 사용량(단계별 측정 미실시)
 
 ## 다음 단계
 

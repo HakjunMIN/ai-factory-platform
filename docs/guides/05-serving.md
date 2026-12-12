@@ -17,7 +17,7 @@ description: 선택한 export revision을 Ray Serve LLM RayService로 적재하�
     * [network.bicep](../../infra/modules/network.bicep): 사설 서빙 IP의 NSG 규칙
     * [rbac.yaml](../../platform/policies/rbac.yaml): 모델 개발자의 `model-serving` ResourceQuota 조회
     * [workload-service-accounts.yaml](../../platform/policies/workload-service-accounts.yaml): `gateway-tls` Workload Identity 사용 label
-* 현재 상태: 단위 테스트, 렌더링, Bicep 컴파일, Checkov까지 검증했다. 인증서 등록, Gateway 생성, 이미지 build·push, GPU 서빙은 승인 전 수행하지 않는다.
+* 현재 상태: 단위 테스트, 렌더링, Bicep 컴파일, Checkov까지 검증했다. 검증 프로필 Azure 배포에서 인증서 등록, Gateway 구성, 추론 이미지 build·push, Spot A100 GPU 서빙, APIM 경유 호출까지 실행했다(아래 [Azure live 검증 결과](#azure-live-검증-결과)). revision 변경은 실행하지 않았다.
 * 선행 조건
   * [04. 평가와 서빙 모델 export](04-evaluation-and-export.md) 완료: `models/serving/<export-id>/` manifest 게시, 추론 이미지 digest 확인
   * [02. 플랫폼 부트스트랩](02-platform-bootstrap.md) 완료
@@ -357,19 +357,31 @@ curl -s http://localhost:8000/v1/chat/completions -H 'Content-Type: application/
   * 공개 중인 AKS 별칭의 revision을 `deploy.sh`가 확인 없이 바꿀 수 있었다. 별칭 확인을 추가하고 거부, 승인 시 허용, 같은 revision 재적용 테스트 3건을 추가했다.
   * `prepare-model`이 한 번 실패한 뒤 재시도에서 성공해도 이전 종료 기록(`lastState`) 때문에 실패로 판정했다. 현재 상태만 보도록 고치고 재시도 성공·반복 실패 테스트를 추가했다.
 
-### Azure 배포·GPU 실행 후 확인할 항목
+### Azure live 검증 결과
 
+* 환경: [09. 검증 프로필](09-validation.md#검증-프로필). 전체 기록은 [09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록)에 있다.
 * App Routing Istio Gateway
-  * `gateway-tls`(`automountServiceAccountToken: false`)로 Key Vault 인증서 동기화, `kv-gw-cert-serving-https` 생성
+  * `kv-gw-cert-serving-https` Pod는 Key Vault에 인증서가 생기기 전까지 `ContainerCreating`이었다. 인증서 등록 뒤 `gateway-tls` Workload Identity로 secret이 동기화됐다.
+  * 인증서가 없을 때 Gateway는 `Programmed=True`였지만 `Accepted=False`(`ListenersNotValid`), listener `ResolvedRefs=False`였다. `gateway.sh`가 `Accepted`를 먼저 기다리도록 고쳤다(`88176fb`).
+  * LoadBalancer 주소는 `platform-gateway`에만 있고 `privateServingIp` 하나다([09. 격리](09-validation.md#격리)).
+  * APIM이 사설 HTTPS endpoint를 인증서 체인·이름 검증을 켠 상태로 호출해 응답을 받았다([08](08-agent-client.md)의 SDK 호출).
+* 추론 이미지: 서빙 시작을 막은 결함 3건을 고친 뒤 RayService가 Ready가 됐다.
+  * `boto3` 누락(`95983ce`): Ray 2.55.1 `ray.serve.llm`이 S3 파일 시스템 모듈을 항상 import하는데 `ray[llm]` extra에 `boto3`가 없다.
+  * FastAPI·Starlette pickle 실패(`69d3408`), Ray Serve 구성 protobuf 디코딩 실패(`a009e77`)
+* 서빙(2차 export)
+  * Spot `Standard_NC24ads_A100_v4` 확장이 `SkuNotAvailable`로 여러 번 실패했다. 노드가 생긴 03:17 UTC부터 RayService Ready(03:29:51 UTC)까지 약 12분 걸렸다.
+  * `prepare-model`: Workload Identity로 `models` 컨테이너에서 파일 16개(약 15GB)를 받았다. 노드 회수 뒤 재시작에서는 약 7.5분 걸렸다.
+  * vLLM 0.18.0 엔진이 AKS 관리형 GPU 드라이버로 A100 80GB에서 `max_model_len` 8192로 시작했다. 동시 12 요청에서 KV 캐시 사용률은 최대 0.0045였다.
+  * `scripts.status --serving --expect-revision <export-id>`: ready, 종료 코드 0
+  * 첫 배포가 `--wait` 시간을 넘겼을 때 출력 문구가 틀린 결함을 고쳤다(`6b5613f`).
+* Spot 회수 1건
+  * 05:38:54 UTC `PreemptScheduled` → 05:44 새 노드 → 05:53 모델 다운로드 완료. 단일 replica라 약 15분 동안 응답하지 않았다.
+  * 회수 동안 RayService의 `Ready` condition은 True로 남았다. 서빙 가능 여부는 [상태 확인](#상태-확인)의 `status.py`로 판단한다. `status.py`는 활성 worker Pod의 준비 상태를 함께 확인한다.
+* 확인하지 않은 항목
   * Key Vault에 같은 이름으로 새 버전을 등록했을 때 Gateway 반영 시점
-  * 생성된 Gateway service의 label `gateway.networking.k8s.io/gateway-name=serving`(port-forward 명령에서 사용)
-  * internal load balancer가 `privateServingIp`를 사용하고 Private DNS 이름으로 접근 가능
-* NSG: 관리 호스트에서 `privateServingIp` 직접 호출 차단, APIM 서브넷에서 443 호출 허용(AKS load balancer floating IP 기준 동작)
-* Cilium NetworkPolicy로 `platform-gateway` → `model-serving` 8000 외 차단
-* `prepare-model` Workload Identity token 교환과 `models` 컨테이너 읽기, 약 15GB 다운로드 시간
-* vLLM 0.18.0 엔진 기동과 AKS 관리형 GPU 드라이버 호환, `max_model_len` 8192에서 A100 80GB 메모리 여유
-* serve service 전환 시 진행 중 요청 처리, 이전 cluster 삭제
-* 실제 응답의 revision과 GPU 사용, 인증서 체인 검증을 통과한 HTTPS 응답
+  * NSG: 관리 호스트에서 `privateServingIp` 직접 호출 차단
+  * Cilium NetworkPolicy의 `platform-gateway` → `model-serving` 8000 외 차단
+  * revision 변경 시 serve service 전환, 진행 중 요청 처리, 이전 cluster 삭제
 
 ## 다음 단계
 

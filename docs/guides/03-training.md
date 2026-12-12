@@ -13,7 +13,7 @@ description: viggo 데이터셋 게시, 학습 이미지 빌드, Kueue 학습 �
     [requirements.txt](../../samples/training/requirements.txt), [.dockerignore](../../.dockerignore)
   * 학습 작업: [train.py](../../samples/training/train.py), [rayjob.yaml.tmpl](../../samples/training/rayjob.yaml.tmpl),
     [submit.sh](../../samples/training/submit.sh), [submit_values.py](../../samples/training/submit_values.py)
-* 현재 상태: 단위 테스트, 렌더링, 로컬 Blob 에뮬레이터(Azurite) 게시 검증까지 완료했다. 이미지 build·push, Azure 업로드, 4 GPU 학습은 승인 전 수행하지 않는다.
+* 현재 상태: 단위 테스트, 렌더링, 로컬 Blob 에뮬레이터(Azurite) 게시 검증을 완료했다. 검증 프로필 Azure 배포에서 이미지 build·push, 데이터 업로드, Spot A100 2 GPU 학습까지 실행했다(아래 [Azure live 검증 결과](#azure-live-검증-결과)). 4 GPU 학습은 실행하지 않았다.
 * 선행 조건
   * [02. 플랫폼 부트스트랩](02-platform-bootstrap.md) 완료, `enableGpu=true` 배포
   * `outputs/deployment.json`([02. 배포](02-platform-bootstrap.md#배포)에서 생성)
@@ -315,14 +315,20 @@ artifacts/training/<run-id>/
 | `train.py` 전체 흐름(Ray와 `llamafactory-cli`는 대체 구현) | 데이터 검증, adapter 수집, `artifacts/training/<run-id>/` 게시 |
 | 게시 후 adapter 변조 | 다운로드 시 SHA-256 불일치로 거부, 임시 디렉터리 정리 |
 
-### Azure 배포·GPU 실행 후 확인할 항목
+### Azure live 검증 결과
 
-* 이미지 빌드와 `pip check`, ACR push, 노드의 이미지 pull 시간
-* AKS 관리형 GPU 드라이버와 PyTorch CUDA 12.8 wheel 호환
-* Ray job driver가 head Pod의 Workload Identity 환경 변수를 상속해 Storage 토큰을 받는지
-* 로컬 `ray_storage_path`와 storage marker 복사로 다중 노드 체크포인트가 저장되는지
-* Hugging Face 모델(약 15GB) 다운로드 시간과 egress
-* RayJob `SUCCEEDED`, 학습 시간, `artifacts/training/<run-id>/` manifest와 adapter 파일
+* 환경: [검증 프로필](09-validation.md#검증-프로필), 학습 worker 2개, 각 Spot `Standard_NC24ads_A100_v4`(A100 80GB 1개). 전체 기록은 [09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록)에 있다.
+* 흐름: 제출(suspend) → Kueue 승인 → autoscaler `TriggeredScaleUp` trainpool 0→2 → 실행 → `SUCCEEDED`
+  * RayJob 시작부터 완료까지 24분(Spot 노드 2대 확보, 이미지 pull, 모델 다운로드 포함)
+  * `artifacts/training/<run-id>/`에 manifest, adapter(`adapter_model.safetensors` 약 80MB), tokenizer 파일 게시
+* 확인한 항목: 노드의 이미지 pull, AKS 관리형 GPU 드라이버와 PyTorch CUDA 12.8 wheel 호환, Ray job driver의 Workload Identity로 Storage 읽기·쓰기, 2노드 학습 완료
+* 이미지 공개 사항: 빌드 호스트에서 `files.pythonhosted.org`에 접근할 수 없어 학습 이미지는 제3자 공개 PyPI 미러로 빌드했다. lock의 버전 고정과 `pip check`는 그대로 적용됐다. 운영 이미지는 사내 미러나 공식 PyPI로 다시 빌드한다.
+* 운영 중 관찰
+  * export 단계에서 Spot `Standard_NC24ads_A100_v4` 확장이 한 번 `SkuNotAvailable`로 실패했고 autoscaler 재시도로 확보됐다. Spot 용량은 quota와 별개다.
+* 확인하지 않은 항목
+  * 단계별 시간(이미지 pull, Hugging Face 모델 다운로드)과 egress 양
+  * 체크포인트 파일 구성(학습 성공만 확인)
+  * 4 GPU 학습
 
 ## 다음 단계
 

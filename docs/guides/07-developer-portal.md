@@ -11,7 +11,7 @@ description: 준비 상태를 확인한 모델만 공개하고, Entra 로그인 
   * 인프라: [apim.bicep](../../infra/modules/apim.bicep)의 Product 공개 상태, Product 표시 그룹, 익명 사용자 로그인 이동, 테스트 콘솔 OAuth 서버 연결
   * 매개변수: [example.bicepparam](../../infra/parameters/example.bicepparam)과 [validation-spot.bicepparam](../../infra/parameters/validation-spot.bicepparam)의 `MODEL_API_PRODUCT_PUBLISHED`, `TEST_CONSOLE_AUTHORIZATION_SERVER`
   * 수동 작업: 포털 Entra identity provider, 테스트 콘솔 OAuth 서버 생성, 포털 페이지와 메뉴, 포털 게시, 구독 승인
-* 현재 상태: 단위 테스트, Bicep 컴파일, Checkov까지 검증했다. 모델 공개, 포털 구성과 게시, live 검증은 승인 전 수행하지 않는다.
+* 현재 상태: 단위 테스트, Bicep 컴파일, Checkov와 Azure live 검증(포털 로그인, 구독 승인, 테스트 콘솔 호출, 두 모델 공개)을 마쳤다. 테스트 콘솔의 authorization code 토큰 발급은 관리형 포털 제약으로 실패해 Bearer 헤더 우회로 검증했다([live 확인 결과](#live-확인-결과)).
 * 선행 조건
   * [06. 공통 모델 API](06-model-api.md)의 Entra API 앱, `api-auth.json`, 정책 적용 완료
   * AKS 모델: [05. 사설 HTTPS 모델 서빙](05-serving.md)의 RayService가 공개할 export id로 응답
@@ -109,7 +109,12 @@ az rest --method POST \
 1. 포털 Entra identity provider를 추가한다([공식 문서](https://learn.microsoft.com/azure/api-management/api-management-howto-aad)).
    * Azure portal > APIM > Developer portal > Portal overview에서 Microsoft Entra ID 로그인을 사용 설정한다.
    * 허용 tenant는 이 조직 tenant 하나만 지정한다.
-2. Developer portal > Identities에서 Username and password를 삭제한다. 이메일 기반 로컬 가입과 로그인을 막는다.
+2. 이메일·비밀번호 로그인을 막는다.
+   * 서버 측 차단은 Bicep이 한다(`portalconfigs/default`의 `enableBasicAuth: false`).
+     검증 결과 기본 인증 로그인 요청은 비밀번호가 맞아도 data API가 `401`과 `WWW-Authenticate: Basic realm="", auth_type_disabled`로 거부했고, 포털은 `Please provide a valid email and password.`를 표시했다.
+   * 배포 직후 로그인 페이지에는 이메일·비밀번호 양식, Sign up, Forgot password 링크가 그대로 보인다. 이 화면 요소는 포털 콘텐츠다([공식 FAQ](https://learn.microsoft.com/azure/api-management/developer-portal-faq)).
+     사용자 혼란을 막으려면 포털 편집기에서 Sign in, Sign up 페이지의 해당 위젯을 지우고 게시한다.
+   * Developer portal > Identities에 Username and password가 남아 있으면 삭제한다.
 3. 익명 사용자의 로그인 페이지 이동은 Bicep이 설정한다(`portalconfigs/default`의 `signin.require`). Azure portal의 Developer portal > Identities > Settings > **Redirect anonymous users to sign-in page**와 같은 설정이다. 별도 작업이 없다.
    * 이 리소스는 PUT 시 포털 구성 전체를 교체한다. Bicep은 기본 인증 비활성(`enableBasicAuth: false`), 위임 비활성, CORS와 CSP 비활성 값을 함께 선언한다. Azure portal에서 이 값을 바꾸면 다음 재배포에서 되돌아간다.
 4. Product 표시 확인: Products > `ai-models` > Access control에 `Developers`만 있고 `Guests`가 없어야 한다.
@@ -121,8 +126,20 @@ az apim product api list --resource-group "$RG" --service-name "$APIM_NAME" --pr
 ```
 
 * 두 번째 명령의 기대 출력은 `model-api` 한 줄이다. 다른 Product에서 같은 명령을 실행해 `model-api`가 없어야 한다.
-* 처음 Entra로 로그인한 사용자는 APIM 사용자 계정이 생성되고 `developers` 그룹에 속하는 것으로 예상한다. 배포 후 확인한다.
+* 처음 Entra로 로그인하면 포털이 Complete sign up 페이지를 표시한다.
+  * 이메일은 토큰 값으로 채워진다. 토큰에 `given_name`, `family_name`이 없으면 이름 칸이 비어 있어 사용자가 입력한다.
+  * 제출하면 APIM 사용자(identity provider `Aad`)가 생성되고 `developers` 그룹에 속한다. 배포 후 검증에서 확인했다.
 * `signup` 포털 설정은 Bicep에서 변경하지 않는다.
+
+> [!WARNING]
+> `APIM_PUBLISHER_EMAIL`은 APIM 기본 관리자 사용자(`users/1`)의 이메일이 된다. APIM 사용자 이메일은 고유해야 하므로, 같은 이메일의 Entra 사용자는 첫 로그인 가입에서 `Server error. Unable to send request.`를 받는다(data API `POST /users` 503).
+> 게시자 이메일에는 포털에 로그인하지 않는 팀 공용 주소를 쓴다. 이미 배포했다면 관리자 사용자의 이메일을 바꾼 뒤 다시 로그인한다.
+
+```bash
+APIM_ID=$(az apim show --resource-group "$RG" --name "$APIM_NAME" --query id -o tsv)
+az rest --method patch --uri "$APIM_ID/users/1?api-version=2024-05-01" \
+  --body '{"properties": {"email": "<팀 공용 주소>"}}'
+```
 
 ## 관리자: API 테스트 콘솔 OAuth 구성
 
@@ -153,6 +170,20 @@ az apim product api list --resource-group "$RG" --service-name "$APIM_NAME" --pr
 
 * Client credentials grant는 OAuth 서버에 추가하지 않는다. 테스트 콘솔이 사용자 확인 없이 앱 권한 토큰을 발급하게 된다.
 * 테스트 콘솔 호출도 같은 정책을 거친다. 사용자의 app role이 없으면 403이고, 구독 키는 콘솔이 사용자의 승인된 구독에서 채운다.
+* 테스트 콘솔은 요청마다 `Cache-Control`, `x-ms-client-request-id` 헤더를 붙인다. 06 정책의 CORS 허용 헤더에 두 헤더가 들어 있다.
+  빠지면 APIM이 preflight에 `Access-Control-Allow-Origin` 없이 응답하고, 브라우저가 요청을 막아 콘솔이 `503 Network error occurred`를 표시한다.
+* 콘솔에 로그인할 사용자는 API 앱 app role이 하나 이상 할당되어 있어야 한다. Assignment required가 Yes이므로 할당이 없으면 Entra가 `AADSTS50105`로 토큰 발급을 거부한다.
+
+> [!WARNING]
+> 관리형 개발자 포털의 OAuth callback(`/signin-oauth/code/callback/<Name>`)은 URL이 길면 본문 없는 404(`Microsoft-IIS/10.0`)를 반환한다.
+> 검증에서 경로와 query string 합계 2,045자는 처리되고(`invalid_grant` 응답) 2,095자는 404였다. IIS `maxQueryString` 기본값 2,048과 일치한다.
+> 게스트 계정의 authorization code가 2,007자여서 `state`, `session_state`를 더한 callback(2,152자)이 404로 끝나 콘솔 토큰을 받지 못했다. 같은 증상의 이슈: [api-management-developer-portal#2160](https://github.com/Azure/api-management-developer-portal/issues/2160).
+> 저장소 설정으로는 해결되지 않는다. 우회 방법은 Azure CLI로 받은 사용자 토큰을 콘솔의 `Authorization` 헤더에 `Bearer <토큰>`으로 직접 넣는 것이다.
+> 위 Azure CLI 사전 승인이 필요하다. 토큰은 약 1시간 뒤 만료되며, 화면 공유와 스크린샷에 노출하지 않는다.
+
+```bash
+az account get-access-token --scope "api://<API 앱 client ID>/.default" --query accessToken -o tsv
+```
 
 ## 모델 개발자: 모델 공개
 
@@ -180,6 +211,7 @@ az apim product api list --resource-group "$RG" --service-name "$APIM_NAME" --pr
   * 상태 확인 전에는 `published: true`를 저장하지 않는다. 정책 적용이 실패하면 카탈로그도 바뀌지 않는다.
   * 저장은 같은 디렉터리의 임시 파일을 검증한 뒤 교체한다. 저장 시 `models.json`이 들여쓰기 2칸 형식으로 다시 쓰인다(내용 변경 없음).
 * 성공 출력: `published <별칭> on <APIM 이름>; published aliases: <게시 별칭 목록>`
+* 정책이 게이트웨이에 반영되기까지 몇 초가 걸린다. 검증에서 `GET /v1/models`에 별칭이 나타나기까지 2~9초였다. 공개 직후 호출이 404이거나 목록에 별칭이 없으면 10초 뒤 다시 호출한다. 공개 해제도 같다.
 * 종료 코드
 
 | 코드 | 의미 | 예시 출력 |
@@ -264,18 +296,26 @@ az rest --method put \
   --body '{"properties": {"description": "portal update", "isCurrent": true}}'
 ```
 
-## live 확인 항목(미실행)
+## live 확인 결과
 
-| 영역 | 확인 방법 | 기대 결과 |
+2026-12-11 ~ 2026-12-12(UTC), [09의 검증 프로필](09-validation.md#검증-프로필)(StandardV2, `japaneast`)에서 확인했다.
+
+| 영역 | 기대 결과 | live 결과 |
 |------|------|------|
-| 익명 접근 | 로그아웃 상태로 포털 URL 접속 | 로그인 페이지로 이동, `ai-models` Product와 API 미표시 |
-| Entra 로그인 | 조직 계정으로 로그인 | 로그인 성공, Username and password 가입 화면 없음 |
-| 모델 탐색 | 로그인 후 모델/API 카탈로그, APIs 페이지 | AI Models API와 공개 모델 문서 표시 |
-| 권한 신청 | `ai-models` 구독 신청 | Submitted 상태, 관리자 승인 후 구독 키 표시 |
-| API 테스트 | 테스트 콘솔에서 Authorization code로 토큰 발급 후 `GET /v1/models`, `POST /v1/chat/completions` | role이 있는 모델만 목록에 표시, 호출 200 |
-| 권한 없는 모델 | role이 없는 별칭으로 테스트 콘솔 호출 | 403 `model_forbidden` |
-| 재배포 유지 | 매개변수 유지 상태로 재배포 | Product 공개 상태와 OAuth 서버 연결 유지 |
-| SDK SSE | [08. 에이전트 클라이언트](08-agent-client.md)의 `stream.py` | chunk가 도착 순서대로 나뉘어 출력 |
+| 익명 접근 | 로그인 페이지로 이동, `ai-models` Product와 API 미표시 | 통과. `/apis` 접속이 `/signin?returnUrl=%2Fapis`로 이동했다. |
+| 기본 인증 차단 | 이메일·비밀번호 로그인 거부 | 통과. data API가 `401 auth_type_disabled`로 거부했다. 로그인 페이지의 양식과 Sign up 링크는 포털 콘텐츠라 남아 있다([포털 로그인 구성](#관리자-포털-로그인-구성) 2단계). |
+| Entra 로그인 | 조직 계정으로 로그인, APIM 사용자 생성 | 통과. Complete sign up 제출 후 `developers` 그룹 사용자가 생성됐다. 게시자 이메일과 같은 계정은 503으로 실패해 `users/1` 이메일을 바꾼 뒤 성공했다(위 WARNING). |
+| 모델 탐색 | AI Models API 표시 | 통과. Product 공개 전에는 APIs 페이지가 비어 있었고(`No APIs to display`), 공개 재배포 후 AI Models가 표시됐다. |
+| 권한 신청 | Submitted, 관리자 승인 후 구독 키 표시 | 통과. 신청 직후 Submitted, `az rest`로 `state: active` 변경 후 Profile에 Active와 키가 표시됐다. |
+| 콘솔 토큰 발급 | authorization code로 사용자 토큰 발급 | 실패. role 미할당 사용자는 `AADSTS50105`(의도한 동작). role 할당 후에는 callback URL이 길어 404가 났다(위 WARNING). 아래 행은 Bearer 헤더 우회로 확인했다. |
+| API 테스트 | role이 있는 모델만 목록에 표시, 호출 200 | 통과. 구독 키만 보내면 401. 두 role 토큰으로 `GET /v1/models`가 `foundry-chat`, `qwen-finetuned`를 반환했고, 두 모델의 `POST /v1/chat/completions`가 200이었다. `qwen-finetuned` 응답은 ViGGO 기대 MR과 일치했다. Foundry role만 있는 토큰의 목록은 `foundry-chat` 하나였다(게이트웨이 직접 호출로 확인). |
+| 권한 없는 모델 | 403 `model_forbidden` | 통과. Foundry role만 있는 토큰으로 `qwen-finetuned`를 호출해 403 `model_forbidden`을 받았다. |
+| 재배포 유지 | Product 공개 상태와 OAuth 서버 연결 유지 | 통과. 재배포 후 `ai-models`는 공개·승인 필수 상태, `model-api`의 OAuth 서버 연결, `users/1` 이메일, 모델 API 정책이 유지됐다. |
+| 모델 공개 반영 | 공개 직후 목록에 표시 | 통과. `publish_model` 종료 후 2~9초 뒤 목록에 나타났다([실행](#실행)). |
+| SDK SSE | chunk가 도착 순서대로 나뉘어 출력 | 통과. [08. 에이전트 클라이언트](08-agent-client.md)의 `stream.py`가 응답을 나뉜 chunk로 출력했다. |
+
+* 콘솔 검증에 쓴 토큰은 포털에 로그인한 사용자의 토큰이 아니다. 두 role 토큰은 운영자 Azure CLI 사용자 토큰, Foundry role만 있는 토큰은 테스트 클라이언트 앱의 client credentials 토큰이다. 콘솔이 넣은 구독 키는 포털 사용자의 승인된 구독 키다.
+* 포털 로그인 세션이 만료되면 `/signin`으로 이동한다. Microsoft Entra ID 버튼으로 다시 로그인하면 Entra 세션이 남아 있는 동안 비밀번호 입력 없이 돌아온다.
 
 ## 검증 기록
 
@@ -291,13 +331,18 @@ az rest --method put \
   * revision 확인 제거, Ready 확인 제거, 모델 이름 확인 제거, AKS revision 필수 제거
   * 정책 적용 전 카탈로그 저장, 임시 파일 미삭제, Foundry 항상 준비로 판정, 상태 확인 생략
 
-### Azure 배포 후 확인할 항목
+### Azure live 검증
 
-* 위 live 확인 항목 전체
-* StandardV2 전체 배포에서 `portalconfigs/default` 적용 결과. 이전 `portalsettings/signin`은 `MethodNotAllowedInPricingTier`로 실패했고, `portalconfigs/default` 단독 배포는 성공했다(japaneast).
-* 존재하지 않는 OAuth 서버 이름을 매개변수로 넣었을 때 배포 검증 동작
-* 처음 Entra 로그인 사용자의 계정 생성 동작(`signup` 설정 미변경 상태)
-* CLI의 `portalRevisions` 게시가 Azure portal의 Publish와 같은 결과인지
+* 위 [live 확인 결과](#live-확인-결과) 표
+* StandardV2 전체 배포에서 `portalconfigs/default`가 적용됐다. 익명 사용자 이동과 기본 인증 거부가 이 설정으로 동작했다. 이전 `portalsettings/signin`은 `MethodNotAllowedInPricingTier`로 실패해 `a69bdb0`에서 바꿨다.
+* 처음 Entra 로그인 사용자는 `signup` 설정을 바꾸지 않은 상태에서 Complete sign up을 거쳐 생성됐다.
+* 포털 게시는 CLI `portalRevisions`로만 했다. 게시 후 OAuth 서버 선택과 콘솔 호출이 동작했다.
+* live 검증에서 수정한 결함: `6f8368a`(검증 프로필의 포털 매개변수 누락), `74cc894`(콘솔 요청 헤더의 CORS 거부)
+* 확인하지 않은 항목
+  * 존재하지 않는 OAuth 서버 이름을 매개변수로 넣었을 때의 배포 검증 동작
+  * Azure portal Publish 버튼과 CLI 게시 결과 비교
+  * 포털 편집기에서 기본 인증 양식을 지운 화면
+  * callback URL이 2,048자 이하로 끝나는 계정의 authorization code 콘솔 로그인
 
 ## 다음 단계
 

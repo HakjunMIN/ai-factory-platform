@@ -102,7 +102,7 @@ scripts/validate.sh
 
 ```text
 check     status   detail
-unit      PASS     489 passed
+unit      PASS     505 passed
 bicep     PASS     infra/main.bicep, infra/parameters/example.bicepparam, infra/parameters/validation-spot.bicepparam
 checkov   PASS     97 passed, 15 accepted findings (docs/guides/01-prerequisites.md)
 live      NOT RUN  needs approval and a deployment: --live --context <outputs.json>
@@ -301,9 +301,9 @@ Baseline from this client, prompt and load; not an SLO.
 
 ### 로컬 검증
 
-* `scripts/validate.sh`: unit 480건 통과, bicep PASS(매개변수 파일 2개 포함), checkov 97건 통과와 허용 항목 15건, live NOT RUN, 종료 코드 0
-* live 테스트 수집 확인: `pytest tests/live -rs`에서 20건 모두 "not executed" skip
-  * 게이트웨이 11건, 격리 8건(매개변수 포함), 학습-서빙 1건
+* `scripts/validate.sh`(2026-12-12): unit 505건 통과, bicep PASS(매개변수 파일 2개 포함), checkov 97건 통과와 허용 항목 15건, live NOT RUN, 종료 코드 0
+* live 테스트 수집 확인: `pytest tests/live -rs`에서 22건 모두 "not executed" skip
+  * 게이트웨이 11건, 격리 10건(매개변수 포함), 학습-서빙 1건
   * `--run-live`만 지정하면 종료 코드 4, `--context` 요구 메시지
   * `-k public_network`는 공용망 검사 1건만 선택
 * 학습-서빙 입력 처리: 임시 프로젝트에서 `gpuEnabled=false`는 skip, GPU 배포의 입력 누락은 실패와 입력 이름 6개 출력. 판정 코드를 제거하면 두 검사 모두 실패하는 것을 확인했다.
@@ -313,17 +313,82 @@ Baseline from this client, prompt and load; not an SLO.
   * `cleanup.py`: 이전 revision label을 가진 Pod가 남아 있으면 데이터 삭제 거부
   * 스트림 도착 검사: 한 번에 도착한 이벤트 거부, 간격을 두고 도착한 이벤트 허용. 학습-서빙 종단 검사가 이 검사를 사용한다.
 * `measure.py`: 7건 통과(usage 기반 생성 속도, usage 없음, 실패 원인 2종과 전체 실패 시 null, 보고서 문구, nearest-rank 백분위 2종)
-* 작성 환경 az 2.71.0은 preflight 최소 버전 2.86.0 미만이므로 `tools.az`가 FAIL이다. 배포 전에 az를 업그레이드한다.
+* 작성 환경 az 2.71.0은 preflight 최소 버전 2.86.0 미만이므로 `tools.az`가 FAIL이다. 배포 전에 az를 업그레이드한다. Azure live 검증은 az 2.94.1로 실행했다.
 
-### Azure 배포 후 확인할 항목
+### Azure live 검증 기록
 
-* live 테스트는 이 저장소 작성 중 실행하지 않았다. 다음 결과를 배포 후 확인한다.
-  * 격리 검사 8건과 VNet 외부 공용망 검사의 실제 오류 코드
-  * quota 초과 RayJob에 대한 Kueue 메시지에 `nvidia.com/gpu`가 포함되는지
-  * `az aks show`의 `enablePrivateClusterPublicFqdn` 필드 이름
-  * GPU 배포에서 학습-서빙 종단 검사와 소요 시간
-  * 실제 vLLM 스트림에서 0.05초 도착 간격 기준이 적절한지
-  * 실제 gateway 경로의 `measure.py` 결과
+* 일시: 2026-12-11 ~ 2026-12-12(UTC)
+* 환경: [검증 프로필](#검증-프로필), 리소스 그룹 예산 USD 1,000(50·80·100% 알림)
+  * 리전: `japaneast` 단일 리전. 검증 구독의 Korea Central에서 A100 SKU가 조회되지 않아 AKS를 GPU 노드와 같은 리전에 두었다.
+  * GPU: Spot `Standard_NC24ads_A100_v4`(A100 80GB 1개). 정규 가격 대체 없음. 검증 구독의 `StandardNCADSA100v4Family` 정규 quota가 0이라 Spot(`lowPriorityCores` 한도 100)만 사용할 수 있었다.
+* 사전 점검과 배포
+  * 배포 전 점검: PASS 28, FAIL 0, UNVERIFIED 0, N/A 6, 종료 코드 0
+  * what-if: Create 80건, Unsupported 7건(실행 시점에 이름이 정해지는 역할 할당)
+  * 배포 후 점검(`--context`): PASS 35, N/A 2(`dns.zones`, `dns.serving`. 운영자 IP 범위가 관리 네트워크를 대신함)
+  * 실행 중인 Spot GPU 노드가 `lowPriorityCores`를 사용하면 배포 전 점검의 `quota.lowPriorityCores`가 FAIL이 된다. 검증 중 Spot 노드 3대(72 vCPU, 한도 100)가 떠 있을 때 96 vCPU 요구 대비 28 vCPU 여유로 FAIL을 확인했다.
+* live 테스트
+
+| 대상 | 결과 | 비고 |
+|------|------|------|
+| 격리 `test_isolation.py` | 9 passed, 1 skipped | skip은 Foundry 공용망 검사. 실행 주체에 Foundry 데이터 역할이 없을 때의 정상 동작이며, 역할을 준 실행에서는 통과했다. 첫 실행의 실패 2건은 테스트 판정 결함으로 수정했다 |
+| 게이트웨이 `test_gateway.py` | `-k cors` 2 passed | 나머지 9건은 APIM에서 접근 가능한 스트림 테스트 backend를 준비하지 않아 실행하지 않았다 |
+| 학습-서빙 `test_training_to_serving.py` | 실행하지 않음 | 같은 단계(학습, export, 서빙 배포, 게시, SDK 호출)를 명령별로 실행했다 |
+
+* 학습과 export
+  * 1차: 학습 2노드 24분, export 10분 25초. 1,083건 `exactMatch` 0.8458, `functionMatch` 0.9501, `slotMatch` 0.8587([03](03-training.md#azure-live-검증-결과), [04](04-evaluation-and-export.md#azure-live-검증-결과))
+  * 2차(재학습): RayJob `SUCCEEDED`, export 1,083건 `exactMatch` 0.8467, `functionMatch` 0.9501, `slotMatch` 0.8606. `models/serving/<export-id>/`에 파일 16개(safetensors 4개, 약 15.2GB)
+* 서빙, 게시, SDK 호출(2차 export)
+  * 서빙: Spot A100 노드가 03:17 UTC에 생긴 뒤 RayService가 03:29:51 UTC에 Ready가 됐다. 모델 다운로드와 vLLM 시작에 약 12분이 걸렸다([05](05-serving.md#azure-live-검증-결과)).
+    * `scripts.status --serving --expect-revision <export-id>`: ready, 종료 코드 0
+  * 게시: `publish_model` 후 `GET /v1/models`에 `qwen-finetuned`가 나타나기까지 2~9초 걸렸다([07](07-developer-portal.md#모델-개발자-모델-공개)).
+  * SDK: ViGGO 평가 문장 1건에 대해 `qwen-finetuned` 출력이 기대 MR과 일치했다. 같은 프롬프트에 `foundry-chat`은 다른 형식과 속성으로 답했다. 스트리밍 응답도 확인했다.
+  * 지연 측정([measure.py](../../samples/client/measure.py), 게이트웨이 경유, 단일 replica)
+
+| 부하 | 결과 | TTFT p50 / p90 | 지연 p50 / p90 | 생성 속도 p50 |
+|------|------|------|------|------|
+| 10건, 동시 2 | 10건 성공 | 0.204 / 1.593초 | 1.754 / 2.870초 | 약 83 tokens/s |
+| 96건, 동시 12, 최대 768 토큰 | 96건 성공 | 0.192 / 1.909초 | 8.192 / 16.028초 | 76.2 tokens/s |
+
+* 같은 96건 구간의 vLLM 지표: 엔진 TTFT p90 0.039초, 처리 중 요청 최대 12, 대기 요청 0, KV 캐시 사용률 최대 0.0045
+  * 클라이언트 TTFT와 엔진 TTFT의 차이는 엔진 지표에 포함되지 않는 경유 구간에서 생긴다. 구간별로 나눠 측정하지 않았다.
+  * 이 값은 이 프롬프트와 부하의 기준값이며 SLO가 아니다.
+* 개발자 포털: 익명 사용자 이동, 기본 인증 거부, Entra 가입, 구독 승인, 테스트 콘솔 호출을 확인했다([07](07-developer-portal.md#live-확인-결과)).
+  * 콘솔에서 두 role 토큰은 두 모델 목록과 두 모델 호출 200, Foundry role만 있는 토큰은 `qwen-finetuned` 호출 403 `model_forbidden`
+  * 콘솔의 authorization code 토큰 발급은 관리형 포털 callback의 URL 길이 제한(약 2,048자)으로 404가 나서 `Authorization` 헤더에 토큰을 직접 넣어 검증했다.
+* 관측
+  * 관리형 Prometheus: `kueue_pending_workloads`, `kueue_cluster_queue_nominal_quota`·`resource_usage`, DCGM 지표 수집 확인. 학습 노드 GPU 사용률 최대 100%, GPU 메모리 최대 74,348MiB
+  * Log Analytics: [10. 로그 조회](10-operations-and-cleanup.md#로그-조회)의 KQL 4종 실행 확인. `correlation_id`는 `AppRequests`의 `Properties["Request Id"]`에 기록된다.
+  * Prometheus 경고 규칙 2종이 `for` 값 `PT10M`, `PT60M`으로 적용됨
+  * vLLM 지표: [10. 지표 조회](10-operations-and-cleanup.md#지표-조회)의 서빙 쿼리 8종이 값을 반환했다. Ray 2.55.1은 이름에 단위 접미사 `_1`을 붙여 내보낸다(`ray_vllm_num_requests_waiting_1`).
+* live 검증에서 발견해 수정한 결함
+
+| 커밋 | 영역 | 내용 |
+|------|------|------|
+| `a69bdb0` | Bicep, 사전 점검 | 서빙 DNS 영역 중복 선언, Spot GPU 풀의 `upgradeSettings` 거부, StandardV2의 포털 로그인 설정 거부, Foundry quota 이름 불일치, 관리 네트워크 없는 경우의 `dns.zones` 판정 |
+| `f9b669a` | Bicep, 사전 점검 | 테넌트 Modify 정책이 Storage·Key Vault 공용 접근을 닫는 문제를 네트워크 보안 경계로 해결. 사전 점검이 TCP 연결만으로 PASS하던 판정 수정 |
+| `88176fb` | 서빙 Gateway | TLS 인증서가 없어 `Accepted=False`인 Gateway를 `Programmed`만 보고 통과하던 대기 조건 수정 |
+| `6f8368a`, `74cc894` | 개발자 포털 | 검증 프로필의 포털 입력 누락, 포털 콘솔 요청 헤더의 CORS 거부 |
+| `b1ba285`, `95983ce`, `69d3408`, `a009e77` | 추론 이미지 | nixl의 torch 버전 불일치, boto3 누락, FastAPI·Starlette pickle 실패, protobuf 디코딩 실패 |
+| `60d29e1` | 학습·export | 작업 종료 후 남은 RayCluster가 GPU를 계속 잡아, Kueue가 다음에 승인한 작업의 worker Pod가 namespace GPU ResourceQuota(`exceeded quota: gpu`)에 막히던 문제. `ttlSecondsAfterFinished: 0` |
+| `11b6592` | 운영 지표 | Kueue ClusterQueue GPU quota·사용량 지표 미수집. `enableClusterQueueResources: true` |
+| `6b5613f` | 서빙 | 첫 배포가 `--wait` 시간을 넘기면 응답 중인 revision이 없는데도 "이전 revision이 계속 응답한다"고 출력하던 문제. apply 전 active cluster를 조회해 메시지를 구분 |
+| `8003915` | 운영 지표 | `ServingRequestsWaiting` 규칙과 10의 vLLM PromQL이 Ray가 내보내지 않는 이름(`_1` 없음)을 조회해 시계열이 없던 문제. 규칙은 재배포로 반영 |
+| `d6af1dc`, `8613d20` | 테스트 | 격리 검사의 Foundry·Kueue 결과 판정, 운영자 셸 환경 변수에 의존하던 Bicep 매개변수 테스트 |
+
+* 운영 중 관찰
+  * Spot `Standard_NC24ads_A100_v4` 확장이 `SkuNotAvailable`(Capacity Restrictions)로 여러 번 실패했다. quota와 별개인 용량 부족이며, cluster autoscaler가 해당 노드 그룹을 최대 약 30분 backoff한 뒤 재시도한다.
+    * 같은 시점(2026-12-12 02:17 UTC)의 [Spot Placement Score](01-prerequisites.md#리전과-용량-확인), 1대 기준: `japaneast` 지역 단위 `Low`, zone 1 `Low`, zone 2·3 `RestrictedSkuNotAvailable`. `koreacentral` 지역 단위 `RestrictedSkuNotAvailable`
+    * 함께 조회한 다른 리전(`southeastasia`, `eastus2`, `westus3`)도 A100 Spot은 `Low` 또는 `RestrictedSkuNotAvailable`이어서 리전·zone 변경으로 나아지지 않았다.
+  * 실행 중인 Spot 서빙 노드가 회수되면 RayService worker가 `Pending`으로 돌아가고 같은 backoff를 거친다.
+    * 관찰한 회수 1건(2026-12-12 UTC): 05:38:54 `PreemptScheduled`, 05:40 `NodeNotReady`, 05:44 새 노드 생성, 05:45:37~05:53:05 모델 다운로드(약 15GB, 약 7.5분). 단일 replica라 약 15분 동안 서빙이 응답하지 않았다.
+    * 회수 동안 RayService의 `Ready` condition은 True로 남았다. [status.py](../../scripts/status.py)는 활성 worker Pod의 준비 상태도 확인하므로 이 구간을 not ready로 판정한다.
+  * 모델 게시 후 APIM 정책이 게이트웨이에 반영되기까지 2~9초가 걸렸다. `publish_model`은 정책 적용 요청이 끝나면 반환하므로 직후 호출은 이전 모델 목록을 받을 수 있다.
+* 확인하지 않은 항목
+  * 기본 배포([example.bicepparam](../../infra/parameters/example.bicepparam))의 사설 전용 구성과 사설 API 서버 접속
+  * 4 GPU 학습, 정규 가격 GPU 노드
+  * 게이트웨이 live 9건, 학습-서빙 자동 검사
+  * `ServingRequestsWaiting` 알림 발생: 동시 12 부하에서도 대기 요청이 0이었다.
+  * 테스트 콘솔의 authorization code 로그인 성공 경로
 
 ## 다음 단계
 

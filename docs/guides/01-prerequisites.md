@@ -7,7 +7,7 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
 
 * 대상: 플랫폼 운영자, 모델 개발자 환경을 준비하는 담당자
 * 범위: `infra/main.bicep`의 네트워크, Private DNS·Endpoint, Storage, ACR, Key Vault, 관측, Foundry 계정, APIM 기반, AKS 클러스터
-* 현재 상태: 정적 검증까지만 수행한다. Azure 리소스 배포, 이미지 push, GPU 실행은 승인 전 수행하지 않는다.
+* 현재 상태: 정적 검증을 완료했다. 검증 프로필 매개변수로 Azure 배포와 배포 전후 사전 점검까지 실행했다([09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록)). 기본 매개변수([example.bicepparam](../../infra/parameters/example.bicepparam))의 사설 전용 구성은 Azure에 배포하지 않았다.
 * AKS 구성 상세, operator 설치, 격리 정책은 [02. 플랫폼 부트스트랩](02-platform-bootstrap.md)에서 다룬다.
 
 ## 필수 도구
@@ -80,6 +80,19 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
 * Spot GPU 풀(`gpuPriority=Spot`)은 VM 패밀리·리전 전체 quota가 아니라 리전 Spot vCPU quota(`lowPriorityCores`)를 쓴다.
   검증 프로필(학습 2, 서빙 2)은 96 vCPU가 필요하다. Spot quota는 용량을 보장하지 않고 Spot VM은 언제든 축출될 수 있다.
   근거: [AKS Spot 노드 풀](https://learn.microsoft.com/azure/aks/spot-node-pool), [Spot VM quota](https://learn.microsoft.com/azure/virtual-machines/spot-vms)
+* Spot 용량 확인: quota가 있어도 Spot 용량이 없으면 노드 확장이 `SkuNotAvailable`로 실패한다. 배포·학습·서빙 직전에 Spot Placement Score를 조회한다.
+
+  ```bash
+  az compute-recommender spot-placement-score --location "$AZURE_LOCATION" \
+    --subscription "$(az account show --query id -o tsv)" --availability-zones false --desired-count 1 \
+    --desired-locations "[\"$AZURE_LOCATION\"]" --desired-sizes '[{"sku":"Standard_NC24ads_A100_v4"}]' \
+    --query "placementScores[].{region:region, sku:sku, score:score}" -o table
+  ```
+
+  * `High`, `Medium`, `Low` 순으로 확보 가능성이 낮아진다. `RestrictedSkuNotAvailable`은 해당 위치에서 확보할 수 없다는 뜻이다.
+  * GPU 풀은 기본적으로 zone을 지정하지 않으므로(`gpuAvailabilityZones = []`) `--availability-zones false` 결과를 본다. zone을 지정한 배포는 `true`로 zone별 점수를 본다.
+  * 점수는 조회 시점에만 유효하고 확보를 보장하지 않는다. 조회 비용은 없다.
+  * 근거: [Spot Placement Score](https://learn.microsoft.com/azure/virtual-machine-scale-sets/spot-placement-score)
 * Foundry 모델 가용성 확인:
 
   ```bash
@@ -106,6 +119,7 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
 
 * 예제 매개변수: [example.bicepparam](../../infra/parameters/example.bicepparam)
 * 필수 환경 변수: `AZURE_LOCATION`, `PRIVATE_SERVING_HOSTNAME`, `APIM_PUBLISHER_EMAIL`, `AKS_ADMIN_GROUP_OBJECT_ID`, `MODEL_DEVELOPER_GROUP_OBJECT_ID`
+  * `APIM_PUBLISHER_EMAIL`은 포털에 로그인하지 않는 팀 공용 주소를 쓴다. APIM 관리자 사용자의 이메일이 되므로, 같은 이메일의 Entra 사용자는 개발자 포털에 가입할 수 없다([07. 포털 로그인 구성](07-developer-portal.md#관리자-포털-로그인-구성)).
 * 선택 환경 변수: `PLATFORM_PREFIX`(기본 `aifp`), `PLATFORM_ENVIRONMENT`(기본 `dev`), `APIM_PUBLISHER_NAME`
 * 필수 환경 변수가 없으면 `az bicep build-params`가 BCP427 오류로 중단된다.
 * 비용 발생 옵션 `enableGpu`, `deployFoundryModel`의 기본값은 `false`다.

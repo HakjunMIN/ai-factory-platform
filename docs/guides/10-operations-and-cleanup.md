@@ -205,14 +205,14 @@ AppRequests
 
 * `DurationMs`는 스트리밍 응답 전체 시간이다. 첫 토큰 지연은 vLLM 지표 또는 [measure.py](../../samples/client/measure.py)로 확인한다([09. 지연 측정](09-validation.md#지연-측정)).
 * 사용자가 전달한 `correlation_id`(APIM `context.RequestId`)로 요청을 찾는다.
-  * APIM이 이 값을 어느 필드에 기록하는지 이 저장소에서 확인하지 않았다. 전체 열 검색을 사용한다.
-  * 결과가 없으면 시각과 상태 코드로 범위를 좁힌다.
+  * APIM은 이 값을 `Properties["Request Id"]`에 기록한다. `Properties["Subscription Name"]`은 호출자 구독 이름이다.
+  * 수집 지연은 약 3분이다. 결과가 없으면 시각과 상태 코드로 범위를 좁힌다.
 
 ```kusto
 AppRequests
 | where TimeGenerated > ago(1d)
-| where * has "<correlation_id>"
-| project TimeGenerated, Name, Url, ResultCode, DurationMs, OperationId
+| where tostring(Properties["Request Id"]) == "<correlation_id>"
+| project TimeGenerated, Name, ResultCode, DurationMs, OperationId, Caller = tostring(Properties["Subscription Name"])
 ```
 
 ## 기본 알림
@@ -413,14 +413,24 @@ az group delete --name <리소스 그룹>
   * `tests/test_platform_manifests.py`: DCGM 수집, 두 네임스페이스의 Ray PodMonitor, Kueue 토큰 권한, 수집기 Secret 읽기 범위, NetworkPolicy
 * 실행 명령과 전체 결과는 [09. 정적 검증](09-validation.md#정적-검증)에 있다.
 
-### Azure 배포 후 확인할 항목
+### Azure live 검증 결과
 
-* 이 문서의 PromQL, KQL은 배포 환경에서 실행하지 않았다. 다음을 확인한다.
-  * Ray가 내보내는 vLLM 히스토그램 이름과 `model_name` 레이블
-  * Kueue 지표 수집 성공(`kueue-controller` 대상 상태)
-  * Prometheus 규칙의 `for` 값(ISO 8601 기간) 적용
-  * Event Grid `MonitorAlert` 대상의 인증서 만료 알림 생성
-  * `AppRequests`에서 `correlation_id`가 기록되는 필드
+* 환경: [09. 검증 프로필](09-validation.md#검증-프로필). 전체 기록은 [09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록)에 있다.
+* 확인한 항목
+  * 학습 대기열 PromQL: `training-gpu` GPU nominal quota 2, 사용량, 대기 workload, admission 대기 시간 조회. ClusterQueue 지표는 `enableClusterQueueResources` 설정을 추가한 뒤 수집됐다.
+  * GPU PromQL: 학습 중 학습 풀 노드 2대의 `DCGM_FI_DEV_GPU_UTIL` 최대 100, `DCGM_FI_DEV_FB_USED` 최대 74,348MiB
+  * 로그 KQL 4종(`ContainerLogV2`, `KubeEvents`, `AKSAuditAdmin`, `AppRequests`)을 이 문서의 쿼리 그대로 실행
+    * `KubeEvents`: Spot 용량 부족 시 서빙 GPU Pod의 `FailedScheduling`과 autoscaler `FailedToScaleUpGroup`(`SkuNotAvailable`) 기록
+    * `AKSAuditAdmin`: RayService, RayJob, Kueue workload 삭제 기록
+  * `correlation_id` 기록 필드: `AppRequests`의 `Properties["Request Id"]`. 404 응답의 `correlation_id`로 요청 1건을 찾았다.
+  * Prometheus 규칙의 `for` 값: `PT10M`, `PT60M`으로 적용
+  * vLLM PromQL: 서빙 쿼리 8종을 이 문서의 쿼리 그대로 실행해 모두 값을 받았다.
+    * 부하: 게이트웨이 경유 요청 96건, 동시 12, 96건 성공
+    * 처리 중 요청 최대 12, 대기 요청 0, KV 캐시 사용률 최대 0.0045, 엔진 TTFT p90 0.039초
+    * 처음 문서와 `ServingRequestsWaiting` 규칙에 쓴 이름(`_1` 없음)은 시계열이 없었다. 이름을 고쳤다([09. 결함과 수정](09-validation.md#azure-live-검증-기록)).
+* 확인하지 않은 항목
+  * `ServingRequestsWaiting` 알림 발생: 동시 12 부하에서도 대기 요청이 0이어서 발생 조건을 만들지 못했다.
+  * Event Grid `MonitorAlert` 대상의 인증서 만료 알림 생성: 만료 30일 전 이벤트가 필요하다.
 
 ## 다음 단계
 

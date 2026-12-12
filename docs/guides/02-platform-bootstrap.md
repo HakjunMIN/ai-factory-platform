@@ -11,7 +11,7 @@ description: 사설 AKS 클러스터, 학습·서빙 노드 풀 분리, KubeRay�
   * Workload Identity 페더레이션: [federation.bicep](../../infra/modules/federation.bicep)
   * Operator, 정책, 큐: [platform/](../../platform/)
   * 부트스트랩과 상태 확인: [bootstrap.sh](../../scripts/bootstrap.sh), [status.py](../../scripts/status.py)
-* 현재 상태: 정적 검증과 로컬 kind 클러스터 검증까지 완료했다. Azure 배포, GPU 실행은 승인 전 수행하지 않는다.
+* 현재 상태: 정적 검증과 로컬 kind 클러스터 검증을 완료했다. 검증 프로필 Azure 배포에서 부트스트랩과 GPU 노드 확장까지 실행했다(아래 [Azure live 검증 결과](#azure-live-검증-결과)).
 * 선행 조건: [01. 사전 준비](01-prerequisites.md)의 도구, 권한, 네트워크 연결, 정적 검증
 
 ## 구성 요약
@@ -419,6 +419,18 @@ Azure 비용 없이 Kubernetes API 서버 동작을 확인하기 위해 로컬 k
   * 관리형 Prometheus 단계(처리 순서 11). 10 운영 단계에서 추가했고 kind에는 `azmonitoring.coreos.com` CRD가 없어 이 단계에서 중단된다.
   * Cilium의 NetworkPolicy 적용
   * Cluster autoscaler의 GPU 노드 0 → N 확장
+
+### Azure live 검증 결과
+
+* 환경: [검증 프로필](09-validation.md#검증-프로필). AKS API 서버가 공용 엔드포인트와 IP 허용 목록이므로 사설 API 서버 접속은 확인하지 않았다. 전체 기록은 [09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록)에 있다.
+* `bootstrap.sh`: exit 0, 관리형 Prometheus CRD 확인과 수집 설정 적용 포함. 모든 Pod Running
+  * Kueue ClusterQueue `training-gpu` CPU 40, 메모리 360Gi, GPU 2. `training-cpu` CPU 8, 메모리 32Gi(검증 프로필 `trainMaxCount` 2 기준)
+* 확인한 항목
+  * Entra 인증과 kubelogin(AKS 관리자 그룹 구성원)
+  * Workload Identity 토큰 교환: 학습·export Pod의 Storage 읽기·쓰기, 서빙 Gateway의 Key Vault 인증서 동기화
+  * 관리형 GPU 드라이버로 학습·export 실행. Cluster autoscaler의 Spot GPU 확장(학습 풀 0→2, 서빙 풀 0→1)과 유휴 후 축소
+  * 관리형 Prometheus의 DCGM exporter·Kueue 지표 수집. Kueue ClusterQueue GPU quota·사용량 지표는 `enableClusterQueueResources` 설정을 추가한 뒤 수집됐다.
+* 확인하지 않은 항목: 사설 API 서버 접속, Cilium NetworkPolicy 차단 동작
 
 ## 다음 단계
 
