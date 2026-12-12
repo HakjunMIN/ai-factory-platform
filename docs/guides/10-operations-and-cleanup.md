@@ -177,6 +177,22 @@ KubeEvents
 
 * GPU 노드 부족이나 배치 조건 불일치는 `Reason`이 `FailedScheduling`인 이벤트로 나타난다.
 
+### 노드 확장 실패
+
+* cluster autoscaler의 확장 실패는 `kube-system`의 ConfigMap `cluster-autoscaler-status`에 `FailedToScaleUpGroup` 경고로 기록된다. 위 경고 이벤트 쿼리의 네임스페이스 조건에는 나오지 않는다.
+* 같은 실패가 반복되면 `Count`와 `LastSeen`만 바뀐 행이 다시 수집되고 `TimeGenerated`는 처음 수집 시각에 머문다. 반복 횟수와 마지막 실패 시각은 `max(Count)`, `max(LastSeen)`으로 구한다. 조회 기간도 `TimeGenerated` 기준이므로 오래 반복된 실패는 기간을 넉넉히 잡는다.
+
+```kusto
+KubeEvents
+| where TimeGenerated > ago(1d)
+| where Reason == "FailedToScaleUpGroup"
+| summarize Failures = max(Count), FirstSeen = min(FirstSeen), LastSeen = max(LastSeen)
+    by Pool = extract(@"aks-(\w+pool)-", 1, Message), Error = extract(@"ERROR CODE: (\w+)", 1, Message)
+| order by LastSeen desc
+```
+
+* `Error`가 `SkuNotAvailable`이면 quota가 아니라 Spot 용량 부족이다. [01. 리전과 용량 확인](01-prerequisites.md#리전과-용량-확인)의 Spot Placement Score로 위치별 확보 가능성을 확인한다.
+
 ### Spot 노드 회수 이력
 
 * Spot 회수 예고는 노드 이벤트 `SpotEvictionIncoming`, `PreemptScheduled`로 기록된다. 노드 이벤트는 `Namespace`가 비어 있어 위 경고 이벤트 쿼리에는 나오지 않는다.
@@ -444,8 +460,11 @@ az group delete --name <리소스 그룹>
   * 학습 대기열 PromQL: `training-gpu` GPU nominal quota 2, 사용량, 대기 workload, admission 대기 시간 조회. ClusterQueue 지표는 `enableClusterQueueResources` 설정을 추가한 뒤 수집됐다.
   * GPU PromQL: 학습 중 학습 풀 노드 2대의 `DCGM_FI_DEV_GPU_UTIL` 최대 100, `DCGM_FI_DEV_FB_USED` 최대 74,348MiB
   * 로그 KQL 4종(`ContainerLogV2`, `KubeEvents`, `AKSAuditAdmin`, `AppRequests`)을 이 문서의 쿼리 그대로 실행
-    * `KubeEvents`: Spot 용량 부족 시 서빙 GPU Pod의 `FailedScheduling`과 autoscaler `FailedToScaleUpGroup`(`SkuNotAvailable`) 기록
+    * `KubeEvents`: Spot 용량 부족 시 서빙 GPU Pod의 `FailedScheduling` 기록. autoscaler `FailedToScaleUpGroup`은 `kube-system`에 기록돼 이 쿼리에는 나오지 않았다.
     * `AKSAuditAdmin`: RayService, RayJob, Kueue workload 삭제 기록
+  * 노드 확장 실패 KQL: 서빙 풀 `SkuNotAvailable` 14회(2026-12-11 18:09:46 ~ 2026-12-12 02:43:31 UTC), 학습 풀 1회
+    * 재시도 간격은 5분, 10분, 20분, 30분으로 늘어난 뒤 30분을 유지했다. 2026-12-12 01:08:10 이후 실패 시각은 01:13:12, 01:23:17, 01:43:20, 02:13:22, 02:43:31이다.
+    * 같은 데이터를 `max(TimeGenerated)`로 집계하면 마지막 실패가 01:08:10으로 나와 실제보다 이르다.
   * Spot 노드 회수 이력 KQL 2종: 서빙 풀 회수 4건(`PreemptScheduled`, `SpotEvictionIncoming`)과 노드에 배치된 서빙 worker Pod의 생성·`Running`·마지막 기록 시각을 받았다. 노드 이벤트의 `Namespace`는 비어 있었다.
   * `correlation_id` 기록 필드: `AppRequests`의 `Properties["Request Id"]`. 404 응답의 `correlation_id`로 요청 1건을 찾았다.
   * Prometheus 규칙의 `for` 값: `PT10M`, `PT60M`으로 적용

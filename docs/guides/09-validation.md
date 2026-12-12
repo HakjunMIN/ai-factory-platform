@@ -378,6 +378,7 @@ Baseline from this client, prompt and load; not an SLO.
 
 * 운영 중 관찰
   * Spot `Standard_NC24ads_A100_v4` 확장이 `SkuNotAvailable`(Capacity Restrictions)로 여러 번 실패했다. quota와 별개인 용량 부족이며, cluster autoscaler가 해당 노드 그룹을 최대 약 30분 backoff한 뒤 재시도한다.
+    * 서빙 풀 `FailedToScaleUpGroup` 14회(2026-12-11 18:09:46 ~ 2026-12-12 02:43:31 UTC). 재시도 간격은 5분, 10분, 20분, 30분으로 늘어난 뒤 30분을 유지했다. 쿼리는 [10. 노드 확장 실패](10-operations-and-cleanup.md#노드-확장-실패)에 있다.
     * 같은 시점(2026-12-12 02:17 UTC)의 [Spot Placement Score](01-prerequisites.md#리전과-용량-확인), 1대 기준: `japaneast` 지역 단위 `Low`, zone 1 `Low`, zone 2·3 `RestrictedSkuNotAvailable`. `koreacentral` 지역 단위 `RestrictedSkuNotAvailable`
     * 함께 조회한 다른 리전(`southeastasia`, `eastus2`, `westus3`)도 A100 Spot은 `Low` 또는 `RestrictedSkuNotAvailable`이어서 리전·zone 변경으로 나아지지 않았다.
   * 실행 중인 Spot 서빙 노드가 회수되면 RayService worker가 `Pending`으로 돌아가고 같은 backoff를 거친다.

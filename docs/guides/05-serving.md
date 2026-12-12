@@ -383,7 +383,8 @@ kubectl --context "$AKS_NAME" -n model-serving port-forward svc/qwen-finetuned-h
   * `boto3` 누락(`95983ce`): Ray 2.55.1 `ray.serve.llm`이 S3 파일 시스템 모듈을 항상 import하는데 `ray[llm]` extra에 `boto3`가 없다.
   * FastAPI·Starlette pickle 실패(`69d3408`), Ray Serve 구성 protobuf 디코딩 실패(`a009e77`)
 * 서빙(2차 export)
-  * Spot `Standard_NC24ads_A100_v4` 확장이 `SkuNotAvailable`로 여러 번 실패했다. 노드가 생긴 03:17 UTC부터 RayService Ready(03:29:51 UTC)까지 약 12분 걸렸다.
+  * Spot `Standard_NC24ads_A100_v4` 확장이 `SkuNotAvailable`로 여러 번 실패했다. RayService를 만든 01:29:39 UTC 이후에도 01:43:20, 02:13:22, 02:43:31 UTC에 실패했다([10. 노드 확장 실패](10-operations-and-cleanup.md#노드-확장-실패)).
+  * 노드가 생긴 03:17 UTC부터 RayService Ready(03:29:51 UTC)까지 약 12분 걸렸다.
   * `prepare-model`: Workload Identity로 `models` 컨테이너에서 파일 16개(약 15GB)를 받았다. 노드 회수 뒤 재시작에서는 약 7.5분 걸렸다.
   * vLLM 0.18.0 엔진이 AKS 관리형 GPU 드라이버로 A100 80GB에서 `max_model_len` 8192로 시작했다. 동시 12 요청에서 KV 캐시 사용률은 최대 0.0045였다.
   * `scripts.status --serving --expect-revision <export-id>`: ready, 종료 코드 0
