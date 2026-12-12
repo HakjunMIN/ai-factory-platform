@@ -311,6 +311,51 @@ resource servePool 'Microsoft.ContainerService/managedClusters/agentPools@2026-0
   }
 }
 
+// AKS managed KubeRay and Kueue (preview, AKS 1.34+). Extension operations wait for the pools
+// because AKS rejects concurrent cluster operations, and managed Kueue builds flavors from user nodes.
+// Every pool is listed because ARM drops dependencies on skipped conditional pools.
+resource kuberay 'Microsoft.KubernetesConfiguration/extensions@2024-11-01' = {
+  scope: cluster
+  name: 'kuberay'
+  dependsOn: [
+    cpuPool
+    trainPool
+    servePool
+  ]
+  properties: {
+    extensionType: 'microsoft.kuberay'
+    releaseTrain: 'preview'
+    autoUpgradeMinorVersion: true
+    scope: {
+      cluster: {
+        releaseNamespace: 'kuberay-system'
+      }
+    }
+  }
+}
+
+resource kueue 'Microsoft.KubernetesConfiguration/extensions@2024-11-01' = {
+  scope: cluster
+  name: 'aks-kueue'
+  dependsOn: [
+    cpuPool
+    trainPool
+    servePool
+    kuberay
+  ]
+  properties: {
+    extensionType: 'microsoft.kueue'
+    releaseTrain: 'preview'
+    autoUpgradeMinorVersion: true
+    // The extension requires this namespace.
+    scope: {
+      cluster: {
+        releaseNamespace: 'kueue-system'
+      }
+    }
+  }
+}
+
 // The agents find their rules through these association names.
 resource containerInsightsAssociation 'Microsoft.Insights/dataCollectionRuleAssociations@2023-03-11' = {
   name: 'ContainerInsightsExtension'

@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import sys
+from email.message import Message
 from pathlib import Path
 
 import pytest
@@ -240,3 +241,67 @@ def test_stream_backend_records_forwarded_credentials():
         )
     (request,) = backend.requests
     assert (request["authorization"], request["subscriptionKey"], request["stream"]) == (True, True, False)
+
+
+def gateway_responses(*items):
+    from tests.live.test_gateway import Response
+
+    responses = [Response(status, Message(), body.encode()) for status, body in items]
+    calls = []
+
+    def fetch(url, key=None):
+        calls.append((url, key))
+        return responses.pop(0)
+
+    return fetch, calls
+
+
+def test_gateway_wait_returns_once_the_new_api_and_key_are_served():
+    from tests.live.test_gateway import wait_until_served
+
+    fetch, calls = gateway_responses(
+        (404, '{ "statusCode": 404, "message": "Resource not found" }'),
+        (401, '{ "statusCode": 401, "message": "Access denied due to invalid subscription key." }'),
+        (401, '{"error": {"code": "invalid_token"}}'),
+    )
+    wait_until_served("https://gw/api/v1/models", "key", fetch=fetch, sleep=lambda _: None, clock=iter(range(100)).__next__)
+    assert calls == [("https://gw/api/v1/models", "key")] * 3
+
+
+def test_gateway_wait_fails_when_the_api_is_never_served():
+    from tests.live.test_gateway import wait_until_served
+
+    fetch, _ = gateway_responses(*[(404, "Resource not found")] * 5)
+    with pytest.raises(AssertionError, match="not served"):
+        wait_until_served(
+            "https://gw/api/v1/models", "key", timeout=3, fetch=fetch, sleep=lambda _: None, clock=iter(range(100)).__next__
+        )
+
+
+def jwt_expiring_at(exp):
+    import base64
+
+    claims = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
+    return f"header.{claims}.signature"
+
+
+def test_caller_token_is_kept_while_it_has_time_left():
+    from tests.live.test_training_to_serving import caller_token
+
+    token = jwt_expiring_at(1_000)
+    acquired = []
+    assert caller_token(token, "aud", now=lambda: 800, acquire=acquired.append) == token
+    assert acquired == []
+
+
+def test_caller_token_is_reacquired_for_the_api_audience_when_it_nearly_expired():
+    from tests.live.test_training_to_serving import caller_token
+
+    scopes = []
+
+    def acquire(scope):
+        scopes.append(scope)
+        return "fresh"
+
+    assert caller_token(jwt_expiring_at(1_000), "api-app-id", now=lambda: 950, acquire=acquire) == "fresh"
+    assert scopes == ["api-app-id/.default"]

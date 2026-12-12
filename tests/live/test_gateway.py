@@ -8,6 +8,7 @@ afterwards. The policy is the one scripts/model_api.py renders, with only the ba
 import json
 import os
 import subprocess
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -80,6 +81,19 @@ def put(context, path, properties):
     return az("rest", "--method", "put", "--url", management_url(context, path), "--body", body)
 
 
+def wait_until_served(url, key, timeout=180, interval=5, fetch=None, sleep=time.sleep, clock=time.monotonic):
+    """Waits until the gateway serves a newly created API and subscription; both take seconds to propagate."""
+    fetch = fetch or call
+    deadline = clock() + timeout
+    while True:
+        response = fetch(url, key=key)
+        if response.status_code != 404 and b"subscription key" not in response.body:
+            return
+        if clock() >= deadline:
+            raise AssertionError(f"{url} not served after {timeout}s: {response.status_code} {response.body[:200]!r}")
+        sleep(interval)
+
+
 @pytest.fixture(scope="module")
 def live_api(live_context):
     suffix = uuid.uuid4().hex[:8]
@@ -113,8 +127,10 @@ def live_api(live_context):
         put(live_context, f"subscriptions/{subscription_id}", {"scope": f"/apis/{api_id}", "displayName": api_id, "state": "active"})
         cleanup.insert(0, f"subscriptions/{subscription_id}")
         secrets = az("rest", "--method", "post", "--url", management_url(live_context, f"subscriptions/{subscription_id}/listSecrets"))
+        base = f"{live_context.apimGatewayUrl.rstrip('/')}/{api_id}/v1"
+        wait_until_served(f"{base}/models", secrets["primaryKey"])
         yield {
-            "base": f"{live_context.apimGatewayUrl.rstrip('/')}/{api_id}/v1",
+            "base": base,
             "key": secrets["primaryKey"],
             "backend": backend_url,
             "portal": auth["allowedOrigins"][0],

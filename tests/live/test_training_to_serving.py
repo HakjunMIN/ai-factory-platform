@@ -12,10 +12,12 @@ Inputs (environment), required when the deployment has GPUs:
   LIVE_TRAINING_IMAGE, LIVE_EVALUATION_IMAGE, LIVE_SERVING_IMAGE  ACR images pinned by digest
   LIVE_DATASET_REVISION        content revision printed by samples/training/prepare_data.py
   MODEL_API_TOKEN              caller token with the Models.Aks.Invoke app role
+                               (replaced by a fresh az token for the API audience once it nears expiry)
   MODEL_API_SUBSCRIPTION_KEY   subscription key of the ai-models product
 With gpuEnabled false the test is skipped as not executed. With GPUs and a missing input it fails.
 """
 
+import base64
 import json
 import os
 import shutil
@@ -47,6 +49,24 @@ TRAINING_TIMEOUT_SECONDS = 3 * 3600
 EXPORT_TIMEOUT_SECONDS = 2 * 3600
 SERVING_TIMEOUT_SECONDS = 3600
 POLL_SECONDS = 30
+TOKEN_MARGIN_SECONDS = 120
+
+
+def az_access_token(scope):
+    return run("az", "account", "get-access-token", "--scope", scope, "--query", "accessToken", "-o", "tsv").strip()
+
+
+def caller_token(token, audience, now=time.time, acquire=az_access_token):
+    """Returns the caller token, or a fresh az token for the API audience once it is about to expire.
+
+    Training, export and serving take longer than an Entra access token lives, so the token given at the start
+    usually expires before the model is called. The fresh token belongs to the signed-in az account.
+    """
+    claims = token.split(".")[1]
+    expires = json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["exp"]
+    if expires - now() > TOKEN_MARGIN_SECONDS:
+        return token
+    return acquire(f"{audience}/.default")
 
 
 @pytest.fixture(scope="module")
@@ -88,8 +108,9 @@ def read_manifest(container, prefix):
 
 def call_model(context, inputs, stream):
     url = f"{context.apimGatewayUrl.rstrip('/')}/ai/v1/chat/completions"
+    audience = json.loads((ROOT / "config/api-auth.json").read_text())["audience"]
     headers = {
-        "Authorization": f"Bearer {inputs['MODEL_API_TOKEN']}",
+        "Authorization": f"Bearer {caller_token(inputs['MODEL_API_TOKEN'], audience)}",
         "Ocp-Apim-Subscription-Key": inputs["MODEL_API_SUBSCRIPTION_KEY"],
     }
     body = {"model": ALIAS, "stream": stream, "max_completion_tokens": 64,

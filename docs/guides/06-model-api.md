@@ -232,6 +232,7 @@ rm -rf "$cfg"
 
 * `MODEL_API_RESTRICTED_TOKEN`은 role을 할당하지 않은 두 번째 테스트 클라이언트로 같은 방법으로 받는다.
 * `MODEL_API_EXPIRED_TOKEN`은 같은 방법으로 받은 토큰을 만료 시각(`exp`)이 지난 뒤 사용한다.
+  * `exp` 직후에는 아직 거부되지 않는다. 검증 배포에서 `exp` 203초 뒤 호출은 200, 368초 뒤 호출은 401이었다. `validate-azure-ad-token`의 시계 오차 허용(약 5분)으로 판단한다. `exp`에서 5분 이상 지난 뒤 실행한다.
 
 ### live 실행 절차
 

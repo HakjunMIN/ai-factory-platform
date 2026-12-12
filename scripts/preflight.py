@@ -41,12 +41,13 @@ from scripts.lib.context import ConfigurationError, DeploymentContext, load_cont
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PARAMS = ROOT / "infra/parameters/example.bicepparam"
-TOOLS = ("az", "kubectl", "kubelogin", "helm", "docker")
-MINIMUM = {"az": (2, 86, 0), "bicep": (0, 49, 2), "helm": (3, 8, 0)}
+TOOLS = ("az", "kubectl", "kubelogin", "docker")
+# k8s-extension 1.9.3 is the minimum for the managed Kueue extension; bootstrap.sh reads the extensions with it.
+MINIMUM = {"az": (2, 86, 0), "bicep": (0, 49, 2), "k8s-extension": (1, 9, 3)}
 PROVIDERS = (
     "Microsoft.ApiManagement", "Microsoft.CognitiveServices", "Microsoft.ContainerRegistry",
-    "Microsoft.ContainerService", "Microsoft.Insights", "Microsoft.KeyVault", "Microsoft.ManagedIdentity",
-    "Microsoft.Network", "Microsoft.OperationalInsights", "Microsoft.Storage",
+    "Microsoft.ContainerService", "Microsoft.Insights", "Microsoft.KeyVault", "Microsoft.KubernetesConfiguration",
+    "Microsoft.ManagedIdentity", "Microsoft.Network", "Microsoft.OperationalInsights", "Microsoft.Storage",
 )
 PRIVATELINK_ZONES = (
     "privatelink.blob.core.windows.net", "privatelink.azurecr.io", "privatelink.vaultcore.azure.net",
@@ -153,9 +154,11 @@ def check_tools(report: Report, runner: Runner, which) -> None:
             check_version(report, "tools.az", data.get("azure-cli") if ok else None, MINIMUM["az"])
             ok, text = azure.text("bicep", "version")
             check_version(report, "tools.bicep", text if ok else None, MINIMUM["bicep"])
-        elif tool == "helm":
-            result = runner(["helm", "version", "--short"])
-            check_version(report, "tools.helm", result.stdout if result.returncode == 0 else None, MINIMUM["helm"])
+            ok, text = azure.text("extension", "show", "--name", "k8s-extension", "--query", "version", "-o", "tsv")
+            if ok:
+                check_version(report, "tools.k8s-extension", text, MINIMUM["k8s-extension"])
+            else:
+                report.add("tools.k8s-extension", "FAIL", f"{text}; run az extension add --name k8s-extension")
         else:
             report.add(f"tools.{tool}", "PASS", path)
 

@@ -14,22 +14,23 @@ description: APIM과 Foundry, AKS KubeRay 및 Kueue를 연결하는 AI 학습·�
 
 ## 구현 상태
 
-코드, 템플릿, 가이드 구현은 완료했다. 실제 Azure 배포, GPU 학습, 모델 API 및 포털 통합 검증은 수행하지 않았다.
-설계나 코드 구현 승인은 비용 발생 작업을 승인하지 않는다.
+코드, 템플릿, 가이드 구현을 마쳤다. 검증 프로필(`japaneast`, Spot A100, 운영자 IP 허용)로 Azure에 배포해 학습부터 APIM 호출까지 live 검증했다.
+KubeRay와 Kueue는 AKS 관리형 확장(`microsoft.kuberay`, `microsoft.kueue`, preview)으로 설치한다. Helm으로 설치하던 이전 구성은 `oss-oriented` 브랜치와 태그 `oss-oriented-v1`에 있다.
+기본 배포의 사설 전용 구성과 사설 API 서버 접속은 검증하지 않았다. 설계나 코드 구현 승인은 비용 발생 작업을 승인하지 않는다.
 
 | 영역 | 상태 | 문서 |
 |------|------|------|
 | 설정 계약, 렌더러, 모델 카탈로그 | 정적 검증 완료 | [구현 계획](docs/plans/2026-12-11-hybrid-ai-platform.md) |
-| 사설 Azure 기반 인프라(Bicep) | 정적 검증 완료, 미배포 | [01. 사전 준비](docs/guides/01-prerequisites.md) |
-| AKS, KubeRay, Kueue 부트스트랩 | 정적·로컬(kind) 검증 완료, 미배포 | [02. 플랫폼 부트스트랩](docs/guides/02-platform-bootstrap.md) |
-| 데이터 준비, 분산 LoRA 학습 | 정적·로컬(Azurite) 검증 완료, 이미지 미빌드, GPU 미실행 | [03. 분산 LoRA 학습](docs/guides/03-training.md) |
-| 평가, 병합, 서빙 모델 export | 정적 검증·실제 test split 파싱 완료, 추론 이미지 미빌드, GPU 미실행 | [04. 평가와 서빙 모델 export](docs/guides/04-evaluation-and-export.md) |
-| 사설 HTTPS 모델 서빙(RayService, Gateway) | 정적 검증 완료, 인증서·Gateway 미구성, GPU 미실행 | [05. 사설 HTTPS 모델 서빙](docs/guides/05-serving.md) |
-| 공통 모델 API(APIM, Entra, Foundry·AKS 라우팅) | 정적·로컬 검증 완료, 정책 미적용, live 미실행 | [06. 공통 모델 API](docs/guides/06-model-api.md) |
-| 모델 공개, 개발자 포털(Entra 로그인, 테스트 콘솔) | 정적·로컬 검증 완료, 모델 미공개, 포털 미구성 | [07. 개발자 포털과 모델 공개](docs/guides/07-developer-portal.md) |
-| 에이전트 클라이언트 SDK 샘플(`samples/client`) | 로컬 테스트 backend 검증 완료, live 미실행 | [08. 에이전트 클라이언트](docs/guides/08-agent-client.md) |
-| 정적 검증, 사전 점검, live 검증, 지연 측정 | 정적 검증 완료, preflight·live 미실행 | [09. 검증](docs/guides/09-validation.md) |
-| 관측, 기본 알림, 제한된 정리 | 정적 검증 완료, 미배포, 조회문 미실행 | [10. 운영과 정리](docs/guides/10-operations-and-cleanup.md) |
+| 사설 Azure 기반 인프라(Bicep) | 검증 프로필 배포 완료. 사설 전용 기본 배포는 미검증 | [01. 사전 준비](docs/guides/01-prerequisites.md) |
+| AKS, KubeRay·Kueue 관리형 확장 부트스트랩 | 검증 배포에서 Helm 설치를 확장으로 전환, 부트스트랩·격리 검증 | [02. 플랫폼 부트스트랩](docs/guides/02-platform-bootstrap.md) |
+| 데이터 준비, 분산 LoRA 학습 | Spot A100 2노드 학습 성공 | [03. 분산 LoRA 학습](docs/guides/03-training.md) |
+| 평가, 병합, 서빙 모델 export | Spot A100 평가·export 성공 | [04. 평가와 서빙 모델 export](docs/guides/04-evaluation-and-export.md) |
+| 사설 HTTPS 모델 서빙(RayService, Gateway) | Spot A100 서빙, revision 일치 확인 | [05. 사설 HTTPS 모델 서빙](docs/guides/05-serving.md) |
+| 공통 모델 API(APIM, Entra, Foundry·AKS 라우팅) | 정책 적용, 게이트웨이 live 검증 | [06. 공통 모델 API](docs/guides/06-model-api.md) |
+| 모델 공개, 개발자 포털(Entra 로그인, 테스트 콘솔) | 모델 공개, 포털 가입·구독·콘솔 호출 확인 | [07. 개발자 포털과 모델 공개](docs/guides/07-developer-portal.md) |
+| 에이전트 클라이언트 SDK 샘플(`samples/client`) | live 호출, 지연 측정 | [08. 에이전트 클라이언트](docs/guides/08-agent-client.md) |
+| 정적 검증, 사전 점검, live 검증, 지연 측정 | 실행 완료, 기록은 09 | [09. 검증](docs/guides/09-validation.md) |
+| 관측, 기본 알림, 제한된 정리 | PromQL·KQL·알림 확인 | [10. 운영과 정리](docs/guides/10-operations-and-cleanup.md) |
 
 ## 빠른 시작
 
@@ -57,7 +58,7 @@ description: APIM과 Foundry, AKS KubeRay 및 Kueue를 연결하는 AI 학습·�
 | 경로 | 내용 |
 |------|------|
 | [infra](infra) | `main.bicep`, 모듈(network, identity, keyvault, storage, acr, monitoring, alerts, foundry, apim, aks, federation, private-endpoint), 예제 매개변수 |
-| [platform](platform) | KubeRay·Kueue Helm 값, 네임스페이스·RBAC·quota·admission·NetworkPolicy, Kueue 큐, Gateway, APIM 정책·OpenAPI, 지표 수집 |
+| [platform](platform) | 네임스페이스·RBAC·quota·admission·NetworkPolicy, Kueue 큐, Gateway, APIM 정책·OpenAPI, 지표 수집 |
 | [config](config) | 모델 카탈로그 `models.json`, API 인증 설정, 버전 고정 `versions.json` |
 | [samples/training](samples/training) | 데이터 준비, Ray Train LoRA 학습, RayJob 템플릿, 학습 이미지 |
 | [samples/evaluation](samples/evaluation) | 평가, LoRA 병합, 서빙 모델 export |

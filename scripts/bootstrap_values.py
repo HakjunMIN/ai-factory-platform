@@ -10,7 +10,6 @@ from pathlib import Path
 
 from scripts.lib.context import ConfigurationError, DeploymentContext, load_context
 
-ROOT = Path(__file__).resolve().parents[1]
 GROUP_VARIABLE = "MODEL_DEVELOPER_GROUP_OBJECT_ID"
 # Key Vault object names: https://learn.microsoft.com/azure/key-vault/general/about-keys-secrets-certificates
 CERTIFICATE_NAME = re.compile(r"[0-9a-zA-Z-]{1,127}")
@@ -66,7 +65,6 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("values", help="JSON values for scripts.render").add_argument("outputs", type=Path)
     commands.add_parser("cluster", help="resource group and AKS name, one per line").add_argument("outputs", type=Path)
-    commands.add_parser("version", help="pinned version from config/versions.json").add_argument("key")
     gateway = commands.add_parser("gateway", help="JSON values for the private serving Gateway and HTTPRoute")
     gateway.add_argument("outputs", type=Path)
     gateway.add_argument("--certificate-name", required=True)
@@ -76,15 +74,10 @@ def main() -> int:
             print(json.dumps(render_values(args.outputs)))
         elif args.command == "gateway":
             print(json.dumps(gateway_values(args.outputs, args.certificate_name)))
-        elif args.command == "cluster":
+        else:
             context = load_context(args.outputs)
             print(context.resourceGroup)
             print(context.aksName)
-        else:
-            versions = json.loads((ROOT / "config/versions.json").read_text())
-            if not isinstance(versions.get(args.key), str):
-                raise ConfigurationError(f"config/versions.json has no string value for {args.key}")
-            print(versions[args.key])
     except (OSError, ConfigurationError, json.JSONDecodeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

@@ -329,6 +329,7 @@ artifacts/training/<run-id>/
   * 단계별 시간(이미지 pull, Hugging Face 모델 다운로드)과 egress 양
   * 체크포인트 파일 구성(학습 성공만 확인)
   * 4 GPU 학습
+* 관리형 확장 전환 후(KubeRay `1.7.0-aks.0.1.3`, Kueue `0.19.10-aks.0.9.5`): 학습-서빙 자동 검사의 학습 RayJob이 두 번 `SUCCEEDED`였다. 2차는 14:04:38~14:32:23 UTC(27분 45초). 1차는 Spot 용량 부족으로 Kueue `PodsReadyTimeout` evict와 재승인을 거쳤다([09. 관리형 확장 전환 후 재검증](09-validation.md#관리형-확장-전환-후-재검증2026-12-12-utc)).
 
 ## 다음 단계
 

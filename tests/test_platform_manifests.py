@@ -14,7 +14,6 @@ from tests.test_context import outputs
 
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platform"
-VERSIONS = json.loads((ROOT / "config/versions.json").read_text())
 # AKS adds this taint to every Spot node pool; tolerating it has no effect on regular pools.
 SPOT_TOLERATION = {"key": "kubernetes.azure.com/scalesetpriority", "operator": "Equal", "value": "spot", "effect": "NoSchedule"}
 
@@ -90,36 +89,11 @@ def test_serving_namespace_is_not_queued(tmp_path):
         ("model-training", "training", "training")
     ]
 
-    values = yaml.safe_load((PLATFORM / "operators/kueue-values.yaml").read_text())
-    config = yaml.safe_load(values["managerConfig"]["controllerManagerConfigYaml"])
-    assert config["apiVersion"] == "config.kueue.x-k8s.io/v1beta2"
-    assert config["integrations"]["frameworks"] == ["ray.io/rayjob"]
-    assert config.get("manageJobsWithoutQueueName", False) is False
-    assert config["managedJobsNamespaceSelector"] == {
-        "matchLabels": {"kubernetes.io/metadata.name": "model-training"}
-    }
-    # Operations queries GPU usage and quota through kueue_cluster_queue_* metrics, which Kueue reports only when enabled.
-    assert config["metrics"]["enableClusterQueueResources"] is True
 
-
-def test_operators_use_pinned_images_and_namespaced_scope():
-    kueue = yaml.safe_load((PLATFORM / "operators/kueue-values.yaml").read_text())["controllerManager"]
-    assert kueue["manager"]["image"] == {
-        "repository": "registry.k8s.io/kueue/kueue",
-        "tag": f"v{VERSIONS['kueueChart']}",
-        "pullPolicy": "IfNotPresent",
-    }
-    assert kueue["nodeSelector"] == {"workload": "cpu"}
-
-    kuberay = yaml.safe_load((PLATFORM / "operators/kuberay-values.yaml").read_text())
-    assert kuberay["image"] == {
-        "repository": "quay.io/kuberay/operator",
-        "tag": f"v{VERSIONS['kuberayChart']}",
-        "pullPolicy": "IfNotPresent",
-    }
-    assert kuberay["nodeSelector"] == {"workload": "cpu"}
-    assert kuberay["singleNamespaceInstall"] is True
-    assert kuberay["watchNamespace"] == ["model-training", "model-serving"]
+def test_platform_leaves_the_extension_namespaces_to_aks():
+    names = [doc["metadata"]["name"] for doc in kind("policies/namespaces.yaml", "Namespace")]
+    assert names == ["model-training", "model-serving", "platform-gateway"]
+    assert not (PLATFORM / "operators").exists()
 
 
 @pytest.mark.parametrize("train_nodes, serve_nodes", [(4, 2), (2, 2), (1, 3)])
@@ -356,42 +330,20 @@ def test_ray_pods_in_both_workload_namespaces_are_scraped_on_the_kuberay_metrics
         assert endpoint["port"] == "metrics"
 
 
-def test_kueue_metrics_are_scraped_with_a_token_that_only_reads_metrics():
+def test_kueue_metrics_are_scraped_from_the_extension_metrics_proxy():
     (monitor,) = kind(MONITORING, "ServiceMonitor")
-    namespace = monitor["metadata"]["namespace"]
     spec = monitor["spec"]
     assert monitor["apiVersion"] == "azmonitoring.coreos.com/v1"
     assert {key: spec[key] for key in SCRAPE_LIMITS} == SCRAPE_LIMITS
     assert spec["namespaceSelector"] == {"matchNames": ["kueue-system"]}
+    # The aks-kueue extension's metrics-proxy sidecar serves plain HTTP on the service port named "http".
     assert spec["selector"] == {
-        "matchLabels": {"app.kubernetes.io/instance": "kueue", "app.kubernetes.io/component": "metrics-service"}
+        "matchLabels": {"app.kubernetes.io/instance": "aks-kueue", "app.kubernetes.io/component": "metrics-service"}
     }
-    (endpoint,) = spec["endpoints"]
-    assert (endpoint["port"], endpoint["scheme"]) == ("https", "https")
-    assert "bearerTokenFile" not in endpoint
-    assert endpoint["authorization"]["type"] == "Bearer"
-    credentials = endpoint["authorization"]["credentials"]
-    (secret,) = [doc for doc in kind(MONITORING, "Secret") if doc["metadata"]["name"] == credentials["name"]]
-    assert secret["metadata"]["namespace"] == namespace
-    assert (secret["type"], credentials["key"]) == ("kubernetes.io/service-account-token", "token")
-    account = secret["metadata"]["annotations"]["kubernetes.io/service-account.name"]
-    (binding,) = kind(MONITORING, "ClusterRoleBinding")
-    # The Kueue chart names this role after the Helm release that bootstrap.sh installs.
-    assert "helm upgrade --install kueue " in (ROOT / "scripts/bootstrap.sh").read_text()
-    assert binding["roleRef"] == {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "kueue-metrics-reader"}
-    assert binding["subjects"] == [{"kind": "ServiceAccount", "name": account, "namespace": namespace}]
-
-
-def test_collector_reads_secrets_only_in_the_monitoring_namespace():
-    (role,) = kind(MONITORING, "Role")
-    (binding,) = kind(MONITORING, "RoleBinding")
-    assert role["metadata"]["namespace"] == binding["metadata"]["namespace"] == "platform-monitoring"
-    assert role["rules"] == [{"apiGroups": [""], "resources": ["secrets"], "verbs": ["get", "list", "watch"]}]
-    assert binding["roleRef"] == {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": role["metadata"]["name"]}
-    assert binding["subjects"] == [
-        {"kind": "ServiceAccount", "name": "ama-metrics-serviceaccount", "namespace": "kube-system"}
-    ]
-    assert {doc["metadata"]["namespace"] for doc in kind(MONITORING, "Secret")} == {"platform-monitoring"}
+    assert spec["endpoints"] == [{"port": "http", "scheme": "http", "path": "/metrics"}]
+    # No scrape token, so the collector needs no Secret, binding or secrets Role.
+    for name in ("ServiceAccount", "Secret", "ClusterRoleBinding", "Role", "RoleBinding"):
+        assert kind(MONITORING, name) == []
 
 
 def test_metrics_collector_reaches_only_the_ray_metrics_port():

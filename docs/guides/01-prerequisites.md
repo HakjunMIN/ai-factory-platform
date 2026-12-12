@@ -19,7 +19,7 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
 | Python | 3.11 이상, 프로젝트 `.venv` | 단위 테스트, 렌더링, 보안 검사 |
 | kubectl | 클러스터 Kubernetes 버전과 마이너 버전 차이 1 이내 | 사설 AKS 운영 |
 | kubelogin | `convert-kubeconfig -l azurecli` 지원 | Entra 인증 kubeconfig 변환 |
-| Helm | 3.8 이상 또는 4 | KubeRay chart, Kueue OCI chart 설치 |
+| Azure CLI `k8s-extension` | 1.9.3 이상(`az extension add --name k8s-extension`) | KubeRay·Kueue 관리형 확장 상태 확인 |
 | Docker | buildx 포함, `linux/amd64` 빌드 | 학습·서빙 이미지 빌드와 ACR push |
 
 * Python 의존성 설치: `python3.11 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`
@@ -58,7 +58,8 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
 
 * 구독에 다음 리소스 공급자가 등록되어 있어야 한다: `Microsoft.ApiManagement`, `Microsoft.CognitiveServices`, `Microsoft.ContainerRegistry`,
   `Microsoft.ContainerService`, `Microsoft.Insights`, `Microsoft.KeyVault`, `Microsoft.ManagedIdentity`, `Microsoft.Network`,
-  `Microsoft.OperationalInsights`, `Microsoft.Storage`
+  `Microsoft.KubernetesConfiguration`, `Microsoft.OperationalInsights`, `Microsoft.Storage`
+* `Microsoft.KubernetesConfiguration`은 KubeRay·Kueue AKS 확장 설치에 필요하다. 확장은 Kubernetes 1.34 이상에서만 설치된다([02](02-platform-bootstrap.md#kuberaykueue-관리형-확장)).
 * 확인 명령: `az provider show --namespace Microsoft.ContainerService --query registrationState -o tsv`
 
 ## 리전과 용량 확인

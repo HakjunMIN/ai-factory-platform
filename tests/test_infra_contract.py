@@ -224,6 +224,35 @@ def test_node_pools_isolate_training_and_serving():
     assert (parameters["serveMinCount"]["defaultValue"], parameters["serveMinCount"]["minValue"]) == (1, 0)
 
 
+def test_kuberay_and_kueue_are_aks_managed_extensions():
+    aks = module("aks")
+    extensions = {
+        item["properties"]["extensionType"]: item
+        for item in of_type(aks, "Microsoft.KubernetesConfiguration/extensions")
+    }
+    assert set(extensions) == {"microsoft.kuberay", "microsoft.kueue"}
+    for extension_type, (name, namespace) in {
+        "microsoft.kuberay": ("kuberay", "kuberay-system"),
+        "microsoft.kueue": ("aks-kueue", "kueue-system"),
+    }.items():
+        extension = extensions[extension_type]
+        properties = extension["properties"]
+        assert extension["name"] == name
+        assert "Microsoft.ContainerService/managedClusters" in extension["scope"]
+        assert properties["releaseTrain"] == "preview"
+        assert properties["scope"] == {"cluster": {"releaseNamespace": namespace}}
+        # Minor upgrades are automatic, so a pinned version would be overwritten.
+        assert properties["autoUpgradeMinorVersion"] is True
+        assert "version" not in properties
+    # Managed Kueue builds flavors from user nodes and Kueue manages Ray workloads, so it follows the pools and KubeRay.
+    # ARM drops dependencies on skipped conditional pools, so each pool is listed and the CPU pool still orders a CPU-only deployment.
+    for extension_type in extensions:
+        for pool in ("cpupool", "trainpool", "servepool"):
+            assert any(f"'{pool}')" in item for item in extensions[extension_type]["dependsOn"]), (extension_type, pool)
+    assert any("'kuberay')" in item for item in extensions["microsoft.kueue"]["dependsOn"])
+    assert compiled()["parameters"]["kubernetesVersion"]["metadata"]["description"].endswith("Must be 1.34 or later for the managed KubeRay and Kueue extensions.")
+
+
 EACH_RANGE = "parameters('allowedIpRanges')[copyIndex('ipRules')]"
 
 

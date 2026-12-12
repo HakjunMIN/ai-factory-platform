@@ -41,11 +41,12 @@ description: 관측 구성과 수집 상태 확인, 지표·로그 조회, 기�
 |------|------|------|------|
 | Ray 노드(학습) | PodMonitor `ray-nodes` | `model-training` | Pod 포트 `metrics`(8080) |
 | Ray 노드(서빙) | PodMonitor `ray-nodes` | `model-serving` | Pod 포트 `metrics`(8080) |
-| Kueue controller | ServiceMonitor `kueue-controller` | `platform-monitoring` | HTTPS `/metrics`, ServiceAccount 토큰 `kueue-metrics-scraper-token` |
+| Kueue controller | ServiceMonitor `kueue-controller` | `platform-monitoring` | 확장 지표 서비스 `kueue-controller-manager-metrics-service`의 HTTP `/metrics`(포트 `http`, 8080) |
 | GPU | ConfigMap `ama-metrics-settings-configmap`의 `dcgmexporter = true` | `kube-system` | AKS가 설치한 DCGM exporter |
 
 * NetworkPolicy는 Ray Pod의 8080 포트에 `ama-metrics` Pod만 허용한다.
-* Kueue 토큰은 `/metrics` 읽기 권한만 있다.
+* Kueue 확장은 `metrics-proxy` sidecar로 지표를 인증 없이 제공한다. 수집용 token, Secret, ClusterRoleBinding이 없다.
+  클러스터 내부 Pod는 Kueue 지표(큐 이름, quota, 대기 수)를 읽을 수 있다. 민감 정보가 큐 이름에 들어가지 않게 한다.
 
 ### 수집 상태 확인
 
@@ -114,7 +115,7 @@ kubectl --context "$AKS_NAME" -n kube-system port-forward <ama-metrics replica P
 | GPU quota | `kueue_cluster_queue_nominal_quota{resource="nvidia.com/gpu"}` |
 | admission 대기 p90, 1시간 | `histogram_quantile(0.9, sum by (le, cluster_queue) (rate(kueue_admission_wait_time_seconds_bucket[1h])))` |
 
-* GPU 사용량과 GPU quota 지표는 Kueue 설정 `metrics.enableClusterQueueResources: true`([kueue-values.yaml](../../platform/operators/kueue-values.yaml))가 켜져 있을 때만 수집된다. 꺼져 있으면 두 쿼리는 빈 결과를 반환한다.
+* GPU 사용량과 GPU quota 지표는 Kueue 설정 `metrics.enableClusterQueueResources: true`일 때만 수집된다. 관리형 Kueue 확장은 이 설정을 켠다.
   * `flavor` 레이블로 `training-gpu`와 `training-cpu`를 구분한다.
 * `status`
   * `active`: admission 대기열에 있는 workload
@@ -483,6 +484,15 @@ az group delete --name <리소스 그룹>
     * 한 호출자는 모델별 분당 60건 제한(`modelApiCallsPerMinute`)에 먼저 걸린다. 동시 8 부하에서도 처리 중 요청 최대 8, 대기 요청 0이었다.
     * 발생 조건을 만들려면 여러 호출자로 부하를 나누거나 클러스터 안에서 서빙 엔드포인트를 직접 호출해야 한다.
   * Event Grid `MonitorAlert` 대상의 인증서 만료 알림 생성: 만료 30일 전 이벤트가 필요하다.
+
+#### 관리형 확장 전환 후(2026-12-12 UTC)
+
+* Kueue 수집 대상: ServiceMonitor `kueue-controller`가 `kueue-controller-manager-metrics-service`의 `http` 포트(8080)를 수집했다. `up{job="kueue-controller-manager-metrics-service"}` 값 1
+* 학습 대기열 PromQL: `kueue_cluster_queue_nominal_quota` `training-gpu` GPU 2, `kueue_admitted_active_workloads` 1, export 실행 중 `kueue_cluster_queue_resource_usage` `training-gpu` GPU 1
+* GPU PromQL: DCGM 시계열이 있었다. 조회 시점에는 GPU 작업이 없어 값이 0이었고 결과에 `Hostname` label이 없었다.
+* 로그 KQL: 이 문서의 쿼리 7종을 실행해 모두 행을 받았다. 확장도 `kuberay-system`, `kueue-system` 네임스페이스를 쓰므로 쿼리를 바꾸지 않았다.
+  * 노드 확장 실패: 학습 풀 `SkuNotAvailable` 3회(마지막 2026-12-12 12:50:50 UTC), 서빙 풀 14회(전환 전 기록 포함)
+* 알림: Prometheus 규칙 그룹(`ServingRequestsWaiting` `PT10M`, `TrainingWorkloadsPending` `PT60M`)과 지표 알림 3종(5xx Sev2, backend 지연 Sev3, 429 Sev3)이 사용 상태였다. 이번 전환 후에는 알림을 발생시키지 않았다.
 
 ## 다음 단계
 

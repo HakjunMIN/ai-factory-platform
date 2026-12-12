@@ -21,6 +21,9 @@ if [ -n "${FAIL_ON:-}" ] && [[ "$line" == *"$FAIL_ON"* ]]; then
   echo "simulated failure: $line" >&2
   exit 1
 fi
+if [[ "$line" == "az k8s-extension show"* ]]; then
+  echo "${EXTENSION_STATE-Succeeded}"
+fi
 """
 
 
@@ -75,9 +78,14 @@ def test_bootstrap_applies_platform_in_order(harness):
         position(calls, "az aks get-credentials", "--resource-group rg-example", "--name aks-example"),
         position(calls, "kubelogin convert-kubeconfig", "-l azurecli"),
         position(calls, "kubectl get --raw /readyz"),
+        position(calls, "az k8s-extension show", "--cluster-type managedClusters", "--name kuberay"),
+        position(calls, "kubectl rollout status deployment/kuberay-operator", "--namespace kuberay-system"),
+        position(calls, "kubectl wait", "--for=condition=Established", "crd/rayjobs.ray.io", "crd/rayservices.ray.io"),
+        position(calls, "az k8s-extension show", "--cluster-type managedClusters", "--name aks-kueue"),
+        position(calls, "kubectl rollout status deployment/kueue-controller-manager", "--namespace kueue-system"),
+        position(calls, "kubectl rollout status deployment/kueue-extension", "--namespace kueue-system"),
+        position(calls, "kubectl wait", "--for=condition=Established", "crd/clusterqueues.kueue.x-k8s.io"),
         position(calls, "kubectl apply", "platform/policies/namespaces.yaml"),
-        position(calls, "helm upgrade --install kuberay-operator", "--version 1.6.1"),
-        position(calls, "helm upgrade --install kueue", "--version 0.17.1"),
         position(calls, "kubectl apply", "platform/policies/admission.yaml"),
         position(calls, "kubectl apply", "platform/queues/resource-flavors.yaml"),
         position(calls, "kubectl apply", "platform/queues/local-queues.yaml"),
@@ -89,6 +97,8 @@ def test_bootstrap_applies_platform_in_order(harness):
     assert "11111111-1111-1111-1111-111111111111" in stdin
     assert "44444444-4444-4444-4444-444444444444" in stdin
     assert "$" not in stdin
+    # The AKS extensions own the operators; bootstrap only checks them.
+    assert not any(call.startswith("helm") for call in calls)
 
 
 def test_bootstrap_renders_gpu_quotas_from_deployment_outputs(harness):
@@ -109,11 +119,29 @@ def test_bootstrap_renders_gpu_quotas_from_deployment_outputs(harness):
     assert not any("quotas.yaml" in call or "cluster-queues.yaml" in call for call in applied_files)
 
 
-def test_bootstrap_stops_when_operator_install_fails(harness):
-    result, calls, _ = harness(FAIL_ON="helm upgrade --install kuberay-operator")
+@pytest.mark.parametrize("state", ["Failed", "Creating", ""])
+def test_bootstrap_stops_until_the_extensions_succeed(harness, state):
+    result, calls, _ = harness(EXTENSION_STATE=state)
     assert result.returncode != 0
+    assert "kuberay" in result.stderr
     assert not any("kueue" in call for call in calls)
-    assert not any("platform/queues" in call for call in calls)
+    assert not any(call.startswith("kubectl apply") for call in calls)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "az k8s-extension show",
+        "rollout status deployment/kuberay-operator",
+        "crd/rayjobs.ray.io",
+        "rollout status deployment/kueue-extension",
+        "crd/clusterqueues.kueue.x-k8s.io",
+    ],
+)
+def test_bootstrap_stops_when_an_extension_is_not_ready(harness, failure):
+    result, calls, _ = harness(FAIL_ON=failure)
+    assert result.returncode != 0
+    assert not any(call.startswith("kubectl apply") for call in calls)
 
 
 @pytest.mark.parametrize("group", ["", "model-developers"])
