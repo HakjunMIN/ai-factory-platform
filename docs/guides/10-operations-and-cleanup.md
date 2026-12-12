@@ -104,6 +104,8 @@ kubectl --context "$AKS_NAME" -n kube-system port-forward <ama-metrics replica P
 | GPU quota | `kueue_cluster_queue_nominal_quota{resource="nvidia.com/gpu"}` |
 | admission 대기 p90, 1시간 | `histogram_quantile(0.9, sum by (le, cluster_queue) (rate(kueue_admission_wait_time_seconds_bucket[1h])))` |
 
+* GPU 사용량과 GPU quota 지표는 Kueue 설정 `metrics.enableClusterQueueResources: true`([kueue-values.yaml](../../platform/operators/kueue-values.yaml))가 켜져 있을 때만 수집된다. 꺼져 있으면 두 쿼리는 빈 결과를 반환한다.
+  * `flavor` 레이블로 `training-gpu`와 `training-cpu`를 구분한다.
 * `status`
   * `active`: admission 대기열에 있는 workload
   * `inadmissible`: admission을 시도했으나 실패했고, 클러스터 조건이 바뀔 때까지 재시도하지 않는 workload

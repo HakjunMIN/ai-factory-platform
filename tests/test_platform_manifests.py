@@ -98,6 +98,8 @@ def test_serving_namespace_is_not_queued(tmp_path):
     assert config["managedJobsNamespaceSelector"] == {
         "matchLabels": {"kubernetes.io/metadata.name": "model-training"}
     }
+    # Operations queries GPU usage and quota through kueue_cluster_queue_* metrics, which Kueue reports only when enabled.
+    assert config["metrics"]["enableClusterQueueResources"] is True
 
 
 def test_operators_use_pinned_images_and_namespaced_scope():
