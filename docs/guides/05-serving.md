@@ -287,6 +287,20 @@ curl -s http://localhost:8000/v1/chat/completions -H 'Content-Type: application/
 
   * 성공 시 `Prepared serving/<export-id>: <파일 수> files, base <모델>@<revision>, training run <run-id>`를 출력한다.
 
+### Ray Dashboard 확인
+
+```bash
+kubectl --context "$AKS_NAME" -n model-serving port-forward svc/qwen-finetuned-head-svc 8265:8265
+```
+
+* `http://localhost:8265`에서 확인한다. `qwen-finetuned-head-svc`는 KubeRay가 활성 cluster의 head로 연결하는 service다.
+* `Serve` 탭
+  * 앱 `llm`이 `RUNNING`이어야 한다.
+  * 배포 `LLMServer:qwen-finetuned`와 `OpenAiIngress`가 `HEALTHY`여야 한다.
+* `Cluster` 탭: GPU worker의 상태가 `ALIVE`이고 GRAM 열에 vLLM이 확보한 GPU 메모리가 표시된다.
+* Spot 회수로 종료된 worker는 `DEAD`로 남고 State Message는 `Expected termination`이다. 새 worker가 `ALIVE`이면 정상이다.
+* 대시보드는 참고용이다. 서빙 가능 여부는 [상태 확인](#상태-확인)의 `status.py` 결과로 판단한다.
+
 ## 실패 유형
 
 | 상황 | 결과 | 확인 위치 | 조치 |
@@ -377,6 +391,10 @@ curl -s http://localhost:8000/v1/chat/completions -H 'Content-Type: application/
 * Spot 회수 1건
   * 05:38:54 UTC `PreemptScheduled` → 05:44 새 노드 → 05:53 모델 다운로드 완료. 단일 replica라 약 15분 동안 응답하지 않았다.
   * 회수 동안 RayService의 `Ready` condition은 True로 남았다. 서빙 가능 여부는 [상태 확인](#상태-확인)의 `status.py`로 판단한다. `status.py`는 활성 worker Pod의 준비 상태를 함께 확인한다.
+* Ray Dashboard(`qwen-finetuned-head-svc` port-forward)
+  * `Serve` 탭: Controller `HEALTHY`, Proxy `HEALTHY` ×2, 앱 `llm` `RUNNING`, `LLMServer:qwen-finetuned`와 `OpenAiIngress` 각 replica 1개 `HEALTHY`
+  * `Cluster` 탭: 노드 3개 중 `ALIVE` 2개(head, GPU worker), `DEAD` 1개(회수된 Spot worker, `Expected termination: received SIGTERM`)
+  * GPU worker: `NVIDIA A100 80GB PCIe`, GRAM 74834MiB/81920MiB
 * 확인하지 않은 항목
   * Key Vault에 같은 이름으로 새 버전을 등록했을 때 Gateway 반영 시점
   * NSG: 관리 호스트에서 `privateServingIp` 직접 호출 차단

@@ -433,6 +433,7 @@ az group delete --name <리소스 그룹>
   * `model-api-429` 알림 발생
     * 부하: 한 호출자가 `qwen-finetuned`에 동시 8로 150초 동안 요청. 200 응답 210건, 429 응답 3,135건
     * APIM `Requests` 지표에 429 3,135건이 기록됐고 알림이 Sev3 `Fired`로 기록됐다. 메일 수신자가 없는 구성이라 알림 목록에서 확인했다.
+    * 부하가 끝나고 5분 창에서 429가 빠지자 알림이 자동으로 `Resolved`로 바뀌었다. 발생부터 해제까지 약 8분 반이 걸렸다.
   * 정리 명령: 완료된 RayJob의 `--dry-run` 계획 출력, 공개 중인 `qwen-finetuned`가 쓰는 RayService 삭제 거부(종료 코드 1)
 * 확인하지 않은 항목
   * `ServingRequestsWaiting` 알림 발생: 동시 12 부하에서도 대기 요청이 0이어서 발생 조건을 만들지 못했다.
