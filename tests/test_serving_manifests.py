@@ -289,7 +289,12 @@ def test_capacity_check_requires_a_spare_gpu_for_the_new_cluster():
 
 
 def serving_fake():
-    return FAKE + 'if [[ "$line" == *"get resourcequota"* ]]; then printf "%s" "$QUOTA_JSON"; fi\n'
+    return FAKE + (
+        'if [[ "$line" == *"get resourcequota"* ]]; then printf "%s" "$QUOTA_JSON"; fi\n'
+        'if [[ "$line" == *"get rayservice"* && "$line" == *"jsonpath"* ]]; then printf "%s" "${ACTIVE_CLUSTER:-}"\n'
+        'elif [[ "$line" == *"get rayservice"* ]]; then printf "%s" "$RAYSERVICE_JSON"; fi\n'
+        'if [[ "$line" == *"get pods"* ]]; then printf \'{"items": []}\'; fi\n'
+    )
 
 
 @pytest.fixture
@@ -302,8 +307,10 @@ def deploy(tmp_path):
         path.chmod(0o755)
     log = tmp_path / "calls.log"
 
-    def run(*extra, gpu_enabled=True, used="1"):
+    def run(*extra, gpu_enabled=True, used="1", active_cluster=""):
         args = [str(context(tmp_path, gpu_enabled)), "--image", IMAGE, "--export-id", EXPORT_ID, *extra]
+        status = {"activeServiceStatus": {"rayClusterName": active_cluster}} if active_cluster else {}
+        status["pendingServiceStatus"] = {"rayClusterName": "qwen-finetuned-new"}
         result = subprocess.run(
             ["bash", str(ROOT / "samples/serving/deploy.sh"), *args],
             capture_output=True,
@@ -314,6 +321,9 @@ def deploy(tmp_path):
                 "CALL_LOG": str(log),
                 "PYTHON": sys.executable,
                 "QUOTA_JSON": json.dumps(quota("2", used)),
+                "ACTIVE_CLUSTER": active_cluster,
+                "RAYSERVICE_JSON": json.dumps({"metadata": {"name": "qwen-finetuned"}, "status": status}),
+                "SERVING_POLL_SECONDS": "1",
             },
             cwd=tmp_path,
             check=False,
@@ -351,6 +361,21 @@ def test_deploy_refuses_without_gpu_headroom(deploy):
     assert result.returncode != 0
     assert "GPU" in result.stderr
     assert not any("apply" in call for call in calls)
+
+
+def test_deploy_timeout_on_a_first_deployment_says_nothing_is_serving(deploy):
+    result, _, _ = deploy("--wait", "1")
+    assert result.returncode == 3
+    assert "no revision serves until the new cluster is ready" in result.stderr
+    assert f"revision {EXPORT_ID} is not serving after 1s; no revision is serving" in result.stderr
+    assert "previous revision keeps serving" not in result.stderr
+
+
+def test_deploy_timeout_during_an_upgrade_says_the_previous_revision_keeps_serving(deploy):
+    result, _, _ = deploy("--wait", "1", active_cluster="qwen-finetuned-old")
+    assert result.returncode == 3
+    assert "the current revision serves until the new cluster is ready" in result.stderr
+    assert f"revision {EXPORT_ID} is not serving after 1s; the previous revision keeps serving" in result.stderr
 
 
 def published_catalog(tmp_path, revision):

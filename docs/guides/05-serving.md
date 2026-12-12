@@ -203,7 +203,7 @@ samples/serving/deploy.sh outputs/deployment.json \
 * 적용 후 상태·이벤트·다운로드 로그 확인 명령을 표준 오류로 출력한다.
 * `--wait <초>`
   * `SERVING_POLL_SECONDS`(기본 30초) 간격으로 `scripts.status --serving --expect-revision <export-id>`를 실행한다.
-  * 새 revision이 응답하면 exit 0이다. 제한 시간이 지나면 exit 3이고 이전 revision이 계속 응답한다. 상태 조회 오류는 exit 2다.
+  * 새 revision이 응답하면 exit 0이다. 제한 시간이 지나면 exit 3이다. 이전 revision이 있으면 계속 응답하고, 첫 배포이거나 RayService를 다시 만든 경우에는 응답하는 revision이 없다. 상태 조회 오류는 exit 2다.
   * 제한 시간은 GPU 노드 확장, 대용량 이미지 pull, 약 15GB 모델 다운로드, vLLM 적재 시간을 합한 값보다 길게 잡는다.
 * 모든 kubectl 호출에 `--context <AKS 이름>`을 지정한다.
 

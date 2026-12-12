@@ -64,10 +64,20 @@ kubelogin convert-kubeconfig -l azurecli --context "$AKS_NAME"
 # The new RayCluster needs a GPU beside the one the serving cluster holds; refuse instead of leaving it Pending.
 k -n "$NAMESPACE" get resourcequota gpu -o json > "$WORKDIR/quota.json"
 "$PYTHON" -m samples.serving.deploy_values capacity < "$WORKDIR/quota.json"
+# Without an active cluster (first deployment, or the RayService was recreated) nothing serves until this one is ready.
+ACTIVE_CLUSTER="$(k -n "$NAMESPACE" get rayservice "$SERVICE" --ignore-not-found \
+  -o jsonpath='{.status.activeServiceStatus.rayClusterName}')"
+if [[ -n "$ACTIVE_CLUSTER" ]]; then
+  MEANWHILE="the current revision serves until the new cluster is ready"
+  ON_TIMEOUT="the previous revision keeps serving"
+else
+  MEANWHILE="no revision serves until the new cluster is ready"
+  ON_TIMEOUT="no revision is serving"
+fi
 k -n "$NAMESPACE" apply -f - < "$WORKDIR/rayservice.yaml"
 
 cat >&2 <<EOF
-RayService $SERVICE applied with revision $EXPORT_ID; the current revision serves until the new cluster is ready.
+RayService $SERVICE applied with revision $EXPORT_ID; $MEANWHILE.
   status:    python -m scripts.status --serving --context $AKS_NAME --expect-revision $EXPORT_ID
   events:    kubectl --context $AKS_NAME -n $NAMESPACE describe rayservice $SERVICE
   download:  kubectl --context $AKS_NAME -n $NAMESPACE logs -c prepare-model \\
@@ -91,7 +101,7 @@ while true; do
     *) echo "error: status check failed (exit $code)" >&2; exit "$code" ;;
   esac
   if (( SECONDS >= DEADLINE )); then
-    echo "error: revision $EXPORT_ID is not serving after ${WAIT}s; the previous revision keeps serving" >&2
+    echo "error: revision $EXPORT_ID is not serving after ${WAIT}s; $ON_TIMEOUT" >&2
     exit 3
   fi
   sleep "$POLL_SECONDS"
