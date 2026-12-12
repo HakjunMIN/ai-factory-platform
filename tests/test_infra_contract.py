@@ -448,13 +448,19 @@ VALIDATION_ENV = {
 }
 
 
+def parameter_file_inputs():
+    text = "".join(path.read_text() for path in (ROOT / "infra/parameters").glob("*.bicepparam"))
+    return set(re.findall(r"readEnvironmentVariable\('([A-Z0-9_]+)'", text))
+
+
 def built_parameters(file_name, env):
+    inherited = {key: value for key, value in os.environ.items() if key not in parameter_file_inputs()}
     result = subprocess.run(
         ["az", "bicep", "build-params", "--file", str(ROOT / "infra/parameters" / file_name), "--stdout"],
         capture_output=True,
         text=True,
         check=False,
-        env={**os.environ, **env},
+        env={**inherited, **env},
     )
     assert result.returncode == 0, result.stderr
     supplied = json.loads(json.loads(result.stdout)["parametersJson"])["parameters"]
@@ -475,7 +481,10 @@ def test_validation_profile_reads_every_operator_range():
 
 
 @pytest.mark.parametrize(("file_name", "env"), [("example.bicepparam", EXAMPLE_ENV), ("validation-spot.bicepparam", VALIDATION_ENV)])
-def test_parameter_files_read_the_developer_portal_inputs(file_name, env):
+def test_parameter_files_read_the_developer_portal_inputs(file_name, env, monkeypatch):
+    # scripts/validate.sh runs in the operator shell, which exports the real deployment inputs.
+    monkeypatch.setenv("MODEL_API_PRODUCT_PUBLISHED", "true")
+    monkeypatch.setenv("TEST_CONSOLE_AUTHORIZATION_SERVER", "operator-shell-server")
     portal = {"MODEL_API_PRODUCT_PUBLISHED": "true", "TEST_CONSOLE_AUTHORIZATION_SERVER": "ai-platform-entra"}
     values = built_parameters(file_name, {**env, **portal})
     assert (values["modelApiProductPublished"], values["testConsoleAuthorizationServer"]) == (True, "ai-platform-entra")
