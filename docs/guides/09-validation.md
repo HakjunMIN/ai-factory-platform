@@ -381,7 +381,11 @@ Baseline from this client, prompt and load; not an SLO.
     * 같은 시점(2026-12-12 02:17 UTC)의 [Spot Placement Score](01-prerequisites.md#리전과-용량-확인), 1대 기준: `japaneast` 지역 단위 `Low`, zone 1 `Low`, zone 2·3 `RestrictedSkuNotAvailable`. `koreacentral` 지역 단위 `RestrictedSkuNotAvailable`
     * 함께 조회한 다른 리전(`southeastasia`, `eastus2`, `westus3`)도 A100 Spot은 `Low` 또는 `RestrictedSkuNotAvailable`이어서 리전·zone 변경으로 나아지지 않았다.
   * 실행 중인 Spot 서빙 노드가 회수되면 RayService worker가 `Pending`으로 돌아가고 같은 backoff를 거친다.
-    * 관찰한 회수 1건(2026-12-12 UTC): 05:38:54 `PreemptScheduled`, 05:40 `NodeNotReady`, 05:44 새 노드 생성, 05:45:37~05:53:05 모델 다운로드(약 15GB, 약 7.5분). 단일 replica라 약 15분 동안 서빙이 응답하지 않았다.
+    * 현재 RayService(2026-12-12 01:29:39 UTC 생성)에서 관찰한 회수 2건. 두 번 모두 단일 replica라 약 15분 동안 서빙이 응답하지 않았고, 운영자 개입 없이 복구됐다.
+      * 05:38:54 `PreemptScheduled`, 05:40 `NodeNotReady`, 05:44 새 노드 생성, 05:45:37~05:53:05 모델 다운로드(약 15GB, 약 7.5분)
+      * 07:55:40 `PreemptScheduled`, 07:55:45 새 worker Pod 생성, 08:10:50 `Running`
+    * 이전 RayService에서도 2건(2026-12-11 23:19:52, 2026-12-12 01:06:33)이 있었다. 두 번째는 대체 worker가 `Pending`인 상태에서 RayService를 교체했다.
+    * 근거는 Log Analytics `KubeEvents`(`PreemptScheduled`)와 `KubePodInventory`(worker Pod 생성·`Running` 시각, 1분 간격 수집)다.
     * 회수 동안 RayService의 `Ready` condition은 True로 남았다. [status.py](../../scripts/status.py)는 활성 worker Pod의 준비 상태도 확인하므로 이 구간을 not ready로 판정한다.
   * 모델 게시 후 APIM 정책이 게이트웨이에 반영되기까지 2~9초가 걸렸다. `publish_model`은 정책 적용 요청이 끝나면 반환하므로 직후 호출은 이전 모델 목록을 받을 수 있다.
 * 확인하지 않은 항목

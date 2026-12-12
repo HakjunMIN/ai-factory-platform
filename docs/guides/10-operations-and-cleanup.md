@@ -177,6 +177,29 @@ KubeEvents
 
 * GPU 노드 부족이나 배치 조건 불일치는 `Reason`이 `FailedScheduling`인 이벤트로 나타난다.
 
+### Spot 노드 회수 이력
+
+* Spot 회수 예고는 노드 이벤트 `SpotEvictionIncoming`, `PreemptScheduled`로 기록된다. 노드 이벤트는 `Namespace`가 비어 있어 위 경고 이벤트 쿼리에는 나오지 않는다.
+
+```kusto
+KubeEvents
+| where TimeGenerated > ago(1d)
+| where Reason in ("PreemptScheduled", "SpotEvictionIncoming")
+| summarize First = min(TimeGenerated), Events = count() by Node = Name, Reason
+| order by First asc
+```
+
+* 서빙 worker 교체 이력은 Pod 목록으로 확인한다. `Created`부터 `Running`까지가 노드 확보와 `prepare-model` 다운로드에 걸린 시간이다. `Running` 시각은 수집 간격(1분) 단위다.
+
+```kusto
+KubePodInventory
+| where TimeGenerated > ago(1d)
+| where Namespace == "model-serving" and Name has "gpu-workers" and isnotempty(Computer)
+| summarize Created = min(PodCreationTimeStamp), Running = minif(TimeGenerated, PodStatus == "Running"),
+    LastSeen = max(TimeGenerated) by Node = Computer, Pod = Name
+| order by Created asc
+```
+
 ### 학습·서빙 리소스 삭제 감사
 
 ```kusto
@@ -423,6 +446,7 @@ az group delete --name <리소스 그룹>
   * 로그 KQL 4종(`ContainerLogV2`, `KubeEvents`, `AKSAuditAdmin`, `AppRequests`)을 이 문서의 쿼리 그대로 실행
     * `KubeEvents`: Spot 용량 부족 시 서빙 GPU Pod의 `FailedScheduling`과 autoscaler `FailedToScaleUpGroup`(`SkuNotAvailable`) 기록
     * `AKSAuditAdmin`: RayService, RayJob, Kueue workload 삭제 기록
+  * Spot 노드 회수 이력 KQL 2종: 서빙 풀 회수 4건(`PreemptScheduled`, `SpotEvictionIncoming`)과 노드에 배치된 서빙 worker Pod의 생성·`Running`·마지막 기록 시각을 받았다. 노드 이벤트의 `Namespace`는 비어 있었다.
   * `correlation_id` 기록 필드: `AppRequests`의 `Properties["Request Id"]`. 404 응답의 `correlation_id`로 요청 1건을 찾았다.
   * Prometheus 규칙의 `for` 값: `PT10M`, `PT60M`으로 적용
   * vLLM PromQL: 서빙 쿼리 8종을 이 문서의 쿼리 그대로 실행해 모두 값을 받았다.

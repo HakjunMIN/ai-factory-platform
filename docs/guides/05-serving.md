@@ -388,13 +388,20 @@ kubectl --context "$AKS_NAME" -n model-serving port-forward svc/qwen-finetuned-h
   * vLLM 0.18.0 엔진이 AKS 관리형 GPU 드라이버로 A100 80GB에서 `max_model_len` 8192로 시작했다. 동시 12 요청에서 KV 캐시 사용률은 최대 0.0045였다.
   * `scripts.status --serving --expect-revision <export-id>`: ready, 종료 코드 0
   * 첫 배포가 `--wait` 시간을 넘겼을 때 출력 문구가 틀린 결함을 고쳤다(`6b5613f`).
-* Spot 회수 1건
-  * 05:38:54 UTC `PreemptScheduled` → 05:44 새 노드 → 05:53 모델 다운로드 완료. 단일 replica라 약 15분 동안 응답하지 않았다.
+* Spot 회수 2건(2026-12-12 UTC, 이 RayService 생성 01:29:39 이후)
+  * 05:38:54 `PreemptScheduled` → 05:44 새 노드 → 05:53 새 worker `Running`(모델 다운로드 완료)
+  * 07:55:40 `PreemptScheduled` → 07:55:45 새 worker Pod 생성 → 08:10:50 `Running`
+  * 두 번 모두 단일 replica라 약 15분 동안 응답하지 않았고, 운영자 개입 없이 같은 revision으로 복구됐다.
+  * 근거: Log Analytics `KubeEvents`(`PreemptScheduled`)와 `KubePodInventory`(worker Pod 생성·`Running` 시각, 1분 간격 수집)
+  * 이전 export를 서빙하던 RayService도 servepool 회수가 2건 있었다.
+    * 2026-12-11 23:19:52: 약 16분 뒤 새 worker `Running`
+    * 2026-12-12 01:06:33: 대체 worker가 `Pending`인 상태에서 01:29 RayService를 교체하며 삭제
   * 회수 동안 RayService의 `Ready` condition은 True로 남았다. 서빙 가능 여부는 [상태 확인](#상태-확인)의 `status.py`로 판단한다. `status.py`는 활성 worker Pod의 준비 상태를 함께 확인한다.
-* Ray Dashboard(`qwen-finetuned-head-svc` port-forward)
+* Ray Dashboard(`qwen-finetuned-head-svc` port-forward, 07:44 UTC 녹화로 두 번째 회수 전)
   * `Serve` 탭: Controller `HEALTHY`, Proxy `HEALTHY` ×2, 앱 `llm` `RUNNING`, `LLMServer:qwen-finetuned`와 `OpenAiIngress` 각 replica 1개 `HEALTHY`
   * `Cluster` 탭: 노드 3개 중 `ALIVE` 2개(head, GPU worker), `DEAD` 1개(회수된 Spot worker, `Expected termination: received SIGTERM`)
   * GPU worker: `NVIDIA A100 80GB PCIe`, GRAM 74834MiB/81920MiB
+  * 두 번째 회수 뒤 head에서 `ray.nodes()`를 조회하면 회수된 worker 2개가 모두 `Alive=False`, `received SIGTERM`이다. 회수마다 `DEAD` 노드가 하나씩 늘어난다.
 * 확인하지 않은 항목
   * Key Vault에 같은 이름으로 새 버전을 등록했을 때 Gateway 반영 시점
   * NSG: 관리 호스트에서 `privateServingIp` 직접 호출 차단
