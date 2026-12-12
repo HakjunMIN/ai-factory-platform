@@ -14,7 +14,8 @@ metadata:
 spec:
   suspend: true
   shutdownAfterJobFinishes: true
-  ttlSecondsAfterFinished: 300
+  # Kueue releases the quota when the job completes, so the cluster must not keep its GPUs any longer.
+  ttlSecondsAfterFinished: 0
   backoffLimit: 0
   entrypoint: python3 -m samples.evaluation.export_model
   submitterPodTemplate:

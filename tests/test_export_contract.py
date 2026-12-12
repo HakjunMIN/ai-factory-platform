@@ -395,6 +395,7 @@ def test_export_job_is_queued_suspended_and_pinned(tmp_path):
     assert job["metadata"]["labels"]["kueue.x-k8s.io/queue-name"] == "training"
     assert job["spec"]["suspend"] is True
     assert job["spec"]["shutdownAfterJobFinishes"] is True
+    assert job["spec"].get("ttlSecondsAfterFinished", 0) == 0
     assert job["spec"]["backoffLimit"] == 0
     assert job["spec"]["entrypoint"] == "python3 -m samples.evaluation.export_model"
     for name, template in templates(job).items():

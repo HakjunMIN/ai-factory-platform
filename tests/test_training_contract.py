@@ -200,6 +200,8 @@ def test_training_job_is_queued_suspended_and_pinned(tmp_path):
     assert job["metadata"]["labels"]["kueue.x-k8s.io/queue-name"] == "training"
     assert job["spec"]["suspend"] is True
     assert job["spec"]["shutdownAfterJobFinishes"] is True
+    # Kueue frees the quota at completion; a lingering cluster would hold GPUs the next job was admitted for.
+    assert job["spec"].get("ttlSecondsAfterFinished", 0) == 0
     assert "clusterSelector" not in job["spec"]
     cluster = job["spec"]["rayClusterSpec"]
     groups = [cluster["headGroupSpec"], *cluster["workerGroupSpecs"]]

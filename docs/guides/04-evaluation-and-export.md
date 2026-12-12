@@ -82,7 +82,7 @@ description: 학습 adapter를 고정 base 모델에 병합하고 viggo test spl
    6. 병합 결과가 서빙 가능한지 확인한다. 필수 파일, 분할 index의 모든 shard, chat template이 있어야 하고 pickle 형식 가중치(`.bin`, `.pt`, `.pth`, `.pkl`)는 없어야 한다.
    7. vLLM으로 test split 전체를 생성하고 채점한다.
    8. `artifacts/evaluation/<export-id>/`를 게시한 뒤 `models/serving/<export-id>/`를 게시한다.
-5. 작업 종료 300초 후 RayCluster가 삭제된다. RayJob 객체와 Blob 산출물은 남는다.
+5. 작업이 끝나면 RayCluster가 바로 삭제된다. RayJob 객체, submitter 로그, Blob 산출물은 남는다. 이유는 [03. 학습](03-training.md#처리-흐름)과 같다.
 
 * 어느 단계든 실패하면 RayJob은 `FAILED`가 되고 serving manifest는 게시되지 않는다.
 * 평가 수치로 게시를 막지 않는다. 지표를 확인하고 서빙에 쓸 revision을 고르는 것은 사람의 결정이다(아래 revision 선택).
@@ -138,7 +138,7 @@ samples/evaluation/submit.sh outputs/deployment.json \
 | 구성 | 값 |
 |------|------|
 | 큐 | label `kueue.x-k8s.io/queue-name: training`, `suspend: true` |
-| 종료 | `shutdownAfterJobFinishes: true`, `ttlSecondsAfterFinished: 300`, `backoffLimit: 0` |
+| 종료 | `shutdownAfterJobFinishes: true`, `ttlSecondsAfterFinished: 0`, `backoffLimit: 0` |
 | submitter | `cpupool`, CPU 500m·메모리 1Gi, service account 토큰 미마운트 |
 | head | `cpupool`, CPU 2·메모리 8Gi, `num-cpus: "0"`, service account 토큰 미마운트, Workload Identity 없음 |
 | GPU worker | `gpu-worker` 1개, GPU 1·CPU 20·메모리 180Gi(request와 limit 동일), `trainpool` nodeSelector·toleration, `train-workload` service account와 Workload Identity label |
