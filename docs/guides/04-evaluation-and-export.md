@@ -264,6 +264,7 @@ models/serving/<export-id>/
   * 서빙 검증 중 발견한 boto3 누락([05](05-serving.md#azure-live-검증-결과)) 수정 후에는 저장소 Dockerfile 그대로 사내 미러로 다시 빌드했다.
 * 확인하지 않은 항목
   * 병합 시간과 최대 메모리, 작업 공간 디스크 사용량(단계별 측정 미실시)
+* 관리형 확장 전환 후: export RayJob 두 번 `SUCCEEDED`(13:34:10~13:45:44, 14:33:46~14:45:33 UTC, 각 약 12분). 자동 검사는 평가 manifest의 `runId`·`evaluationPrefix` 일치만 확인했고 지표 값은 기록하지 않았다([09. 관리형 확장 전환 후 재검증](09-validation.md#관리형-확장-전환-후-재검증2026-12-12-utc)).
 
 ## 다음 단계
 

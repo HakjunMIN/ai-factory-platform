@@ -78,7 +78,7 @@ param aksAdminGroupObjectId string
 @description('Entra group for model developers. Kubernetes RBAC limits it to RayJob and RayService work.')
 param modelDeveloperGroupObjectId string
 
-@description('Empty selects the AKS default version. Must be 1.30 or later for ValidatingAdmissionPolicy.')
+@description('Empty selects the AKS default version. Must be 1.34 or later for the managed KubeRay and Kueue extensions.')
 param kubernetesVersion string = ''
 
 @description('Overlay pod CIDR. Must not overlap the VNet or serviceCidr.')

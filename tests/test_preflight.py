@@ -109,7 +109,7 @@ class Fake:
         self.rules = [*rules,
                       (["az version"], 0, ok({"azure-cli": "2.86.0"})),
                       (["az bicep version"], 0, "Bicep CLI version 0.49.2 (0b5d4c1e2f)\n"),
-                      (["helm version"], 0, "v3.18.4+gd80839c\n"),
+                      (["az extension show", "k8s-extension"], 0, "1.9.4\n"),
                       (["az bicep build-params"], 0, params or build_params()),
                       (["az account show"], 0, ok({"id": SUB, "user": {"name": "ops@contoso.com", "type": "user"}})),
                       (["az provider list"], 0, ok(PROVIDERS)),
@@ -206,7 +206,7 @@ PRIVATE_ADDRESSES = {HOST: ["10.40.3.250"], "aifp-aks.privatelink.eastus2.azmk8s
                      "aifp-kv.vault.azure.net": ["10.40.4.7"]}
 
 
-def run(argv=("--resource-group", "rg-ai"), runner=None, tools=("az", "kubectl", "kubelogin", "helm", "docker"),
+def run(argv=("--resource-group", "rg-ai"), runner=None, tools=("az", "kubectl", "kubelogin", "docker"),
         addresses=None, unreachable=(), public_roots=None):
     out = io.StringIO()
     runner = runner or Fake()
@@ -616,8 +616,36 @@ def test_serving_hostname_must_resolve_to_the_serving_ip(tmp_path):
     assert rows["dns.serving"][0] == "FAIL"
 
 
+def test_aks_extensions_need_the_configuration_provider():
+    providers = [{**entry, "state": "NotRegistered"} if entry["namespace"] == "Microsoft.KubernetesConfiguration" else entry
+                 for entry in PROVIDERS]
+    _, rows, _, _ = run(runner=Fake(respond("az provider list", value=providers)))
+    assert rows["providers"][0] == "FAIL"
+    assert "Microsoft.KubernetesConfiguration" in rows["providers"][1]
+
+
+@pytest.mark.parametrize(
+    "rule, detail",
+    [
+        (respond("az extension show", "k8s-extension", value="1.9.2\n"), "need 1.9.3"),
+        (fail("az extension show", "k8s-extension", stderr="ERROR: The extension k8s-extension is not installed."),
+         "az extension add --name k8s-extension"),
+    ],
+)
+def test_k8s_extension_cli_must_manage_the_aks_extensions(rule, detail):
+    _, rows, _, _ = run(runner=Fake(rule))
+    assert rows["tools.k8s-extension"][0] == "FAIL"
+    assert detail in rows["tools.k8s-extension"][1]
+
+
+def test_helm_is_not_required():
+    _, rows, _, _ = run()
+    assert rows["tools.k8s-extension"] == ("PASS", "1.9.4")
+    assert "tools.helm" not in rows
+
+
 def test_missing_azure_cli_fails_and_leaves_azure_checks_unverified():
-    code, rows, calls, _ = run(tools=("kubectl", "kubelogin", "helm", "docker"))
+    code, rows, calls, _ = run(tools=("kubectl", "kubelogin", "docker"))
     assert rows["tools.az"][0] == "FAIL"
     assert rows["azure"][0] == "UNVERIFIED"
     assert [call for call in calls if call[0] == "az"] == []

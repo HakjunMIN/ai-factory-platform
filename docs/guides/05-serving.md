@@ -325,7 +325,7 @@ kubectl --context "$AKS_NAME" -n model-serving port-forward svc/qwen-finetuned-h
 
 ### 진행 중 변경 교체
 
-* KubeRay v1.6.1 동작(소스 확인, 미실행)
+* KubeRay v1.6.1 소스 기준 동작(미실행). 관리형 확장의 KubeRay 1.7.0에서는 다시 확인하지 않았다.
   * 진행 중인 `NewCluster` upgrade는 취소할 수 없다. spec을 이전 값으로 되돌려도 그 값으로 새 pending cluster를 만든다.
   * 진행 중에 spec을 바꾸면 새 pending cluster를 만들고 기존 pending cluster는 60초(`rayClusterDeletionDelaySeconds` 기본값) 후 삭제한다.
   * upgrade 중에는 active cluster를 수정하지 않는다.
@@ -407,7 +407,11 @@ kubectl --context "$AKS_NAME" -n model-serving port-forward svc/qwen-finetuned-h
   * Key Vault에 같은 이름으로 새 버전을 등록했을 때 Gateway 반영 시점
   * NSG: 관리 호스트에서 `privateServingIp` 직접 호출 차단
   * Cilium NetworkPolicy의 `platform-gateway` → `model-serving` 8000 외 차단
-  * revision 변경 시 serve service 전환, 진행 중 요청 처리, 이전 cluster 삭제
+  * revision 변경 중 진행 중 요청 처리
+* 관리형 확장 전환 후 revision 전환(2026-12-12 UTC, [09. 관리형 확장 전환 후 재검증](09-validation.md#관리형-확장-전환-후-재검증2026-12-12-utc))
+  * 학습-서빙 자동 검사가 `live-export-bcab25`로 서빙 중인 RayService를 `live-export-897042`로 바꿨다.
+  * 새 RayCluster worker는 서빙 노드가 생길 때까지 `Insufficient nvidia.com/gpu`로 `Pending`이었고 autoscaler가 서빙 풀을 1→2로 늘렸다. 전환 동안 서빙 GPU 노드 2대가 필요하다.
+  * 새 cluster 준비 후 `qwen-finetuned-serve-svc` selector가 새 RayCluster로 바뀌고 이전 RayCluster가 삭제됐다(15:03 UTC경).
 
 ## 다음 단계
 

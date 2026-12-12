@@ -1,7 +1,5 @@
 {
   "schemaVersion": 1,
-  "kuberayChart": "1.6.1",
-  "kueueChart": "0.17.1",
   "ray": "2.55.1",
   "python": "3.12",
   "cuda": "13.0",

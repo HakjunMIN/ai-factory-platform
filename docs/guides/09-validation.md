@@ -123,7 +123,7 @@ scripts/preflight.sh --resource-group <rg> --params infra/parameters/example.bic
 
 | 점검 항목 | 내용 | 미확인 처리 |
 |------|------|------|
-| `tools.*` | az 2.86.0, Bicep 0.49.2, Helm 3.8 이상, kubectl, kubelogin, docker 설치 | 버전을 읽지 못하면 UNVERIFIED |
+| `tools.*` | az 2.86.0, Bicep 0.49.2, Azure CLI `k8s-extension` 1.9.3 이상, kubectl, kubelogin, docker 설치. Helm은 점검하지 않음 | 버전을 읽지 못하면 UNVERIFIED. `k8s-extension` 미설치는 FAIL |
 | `params`, `account` | 매개변수 build 결과, 로그인 계정 | build 실패는 FAIL이며 이후 점검 미실행. 로그인 실패는 `account` FAIL과 `azure` UNVERIFIED |
 | `providers` | 필수 리소스 공급자 등록 | 목록 조회 실패 시 UNVERIFIED |
 | `role.deployer` | Owner 또는 Contributor와 RBAC 관리 역할 | 조회 실패 시 UNVERIFIED. 사용자 지정 역할과 PIM 활성 전 역할은 평가하지 않음 |
@@ -236,10 +236,11 @@ kubectl --context "$AKS_NAME" -n model-training get events --field-selector invo
 | `LIVE_EVALUATION_IMAGE` | digest로 고정한 평가·export 이미지([04](04-evaluation-and-export.md)) |
 | `LIVE_SERVING_IMAGE` | digest로 고정한 서빙 이미지([05](05-serving.md)) |
 | `LIVE_DATASET_REVISION` | `prepare_data.py`가 출력한 데이터셋 revision |
-| `MODEL_API_TOKEN` | `Models.Aks.Invoke` role을 가진 토큰 |
+| `MODEL_API_TOKEN` | `Models.Aks.Invoke` role을 가진 토큰. 만료 2분 전부터는 로그인한 az 계정으로 API audience 토큰을 새로 받아 호출한다 |
 | `MODEL_API_SUBSCRIPTION_KEY` | `ai-models` 제품 구독 키 |
 
 * 실행 계정에 `artifacts`, `models` 컨테이너의 Storage Blob Data Reader가 필요하다. manifest와 adapter를 내려받아 검증한다.
+* 학습부터 서빙까지 Entra 토큰 수명(약 60~90분)보다 오래 걸린다. 처음 받은 토큰이 만료되므로 az 계정에도 `Models.Aks.Invoke` role이 있어야 한다.
 
 ```bash
 .venv/bin/python -m pytest tests/live/test_training_to_serving.py --run-live --context outputs/deployment.json -rs
@@ -392,9 +393,47 @@ Baseline from this client, prompt and load; not an SLO.
 * 확인하지 않은 항목
   * 기본 배포([example.bicepparam](../../infra/parameters/example.bicepparam))의 사설 전용 구성과 사설 API 서버 접속
   * 4 GPU 학습, 정규 가격 GPU 노드
-  * 게이트웨이 live 9건, 학습-서빙 자동 검사
+  * 게이트웨이 live 9건, 학습-서빙 자동 검사(아래 관리형 확장 전환 후 기록에서 실행)
   * `ServingRequestsWaiting` 알림 발생: 동시 12 부하에서도 대기 요청이 0이었다. 한 호출자의 부하는 APIM rate limit에 먼저 걸려 엔진 대기열을 만들지 못한다.
   * 테스트 콘솔의 authorization code 로그인 성공 경로
+
+#### 관리형 확장 전환 후 재검증(2026-12-12 UTC)
+
+KubeRay·Kueue를 Helm 설치에서 AKS 관리형 확장(`kuberay` `1.7.0-aks.0.1.3`, `aks-kueue` `0.19.10-aks.0.9.5`)으로 바꾼 뒤 같은 클러스터에서 다시 검증했다. 전환 절차와 결과는 [02. 관리형 확장 전환 후](02-platform-bootstrap.md#관리형-확장-전환-후2026-12-12-utc)에 있다.
+이전 Helm 구성은 `oss-oriented` 브랜치와 `oss-oriented-v1` 태그에 있다.
+
+* 정적 검증과 사전 점검: `scripts/validate.sh` 종료 코드 0(unit 523건 통과), 배포 전 점검 FAIL 0. 사전 점검은 Azure CLI `k8s-extension` 확장과 `Microsoft.KubernetesConfiguration` 공급자 등록을 확인한다.
+* 이미지: 학습·추론 이미지를 다시 빌드해 ACR에 push했다(태그 `20261212120351`).
+  * 학습 `sha256:9f9d22ea6ae10853b2f5dcf3b87b738f2af5903891f95b5f130afcd4cbae23c3`
+  * 추론 `sha256:732a6db204ff6a03986f6f1b4d262e22adafe449ba4652db3b1694d7493fbc44`
+
+| 대상 | 결과 | 비고 |
+|------|------|------|
+| 격리 `test_isolation.py` | 9 passed, 1 skipped | skip 사유는 위와 같다 |
+| 게이트웨이 `test_gateway.py` | 8 passed | 7건 실행 후 만료 토큰 검사 1건을 따로 실행했다. 스트림 테스트 backend가 필요한 3건은 실행하지 않았다 |
+| 학습-서빙 `test_training_to_serving.py` 1차 | 실패 | 학습·export·서빙·게시는 통과했다. 87분 실행 중 시작 시 받은 `MODEL_API_TOKEN`이 만료돼 마지막 모델 호출이 401이었다 |
+| 학습-서빙 `test_training_to_serving.py` 2차 | 1 passed(57분 42초) | 토큰 갱신을 추가한 뒤 실행 |
+
+* 학습-서빙 1차(12:35~14:02 UTC)
+  * Spot 학습 풀 확장이 `SkuNotAvailable`로 실패하는 동안 Kueue의 `waitForPodsReady`(30분)가 workload를 evict했다. 60초 뒤 다시 승인됐고 학습 풀 2노드가 13:15경 준비됐다.
+  * 학습 13:33:39 `SUCCEEDED`, export 13:34:10~13:45:44 `SUCCEEDED`, RayService가 export revision으로 Ready가 된 뒤 게시까지 통과했다.
+  * 토큰 만료 후 수동 확인: 새 토큰으로 `qwen-finetuned` chat 200, 스트림 200(이벤트 66개, 첫 이벤트와 마지막 이벤트의 도착 간격 0.722초), `scripts.status --serving` ready
+* 학습-서빙 2차(14:04:35~15:02:18 UTC)
+  * 학습 14:04:38~14:32:23(27분 45초), export 14:33:46~14:45:33(11분 47초)
+  * 서빙 revision 전환: 이전 revision worker가 서빙 노드 1대를 쓰고 있어 cluster autoscaler가 서빙 풀을 1→2로 늘렸다(최대 2). 새 노드 준비 후 모델 다운로드와 vLLM 시작을 거쳐 15:02경 APIM 호출까지 통과했다.
+  * 새 worker Pod는 노드가 생기기 전까지 `Insufficient nvidia.com/gpu`로 `Pending`이었다. revision 전환에는 서빙 GPU 1대가 더 필요하다. 서빙 풀 최대 노드 수가 1인 구성에서는 실행하지 않았다.
+* 관측: 관리형 Kueue 지표 수집, KQL 7종, 알림 설정을 확인했다([10. 관리형 확장 전환 후](10-operations-and-cleanup.md#관리형-확장-전환-후2026-12-12-utc)).
+* 이번 재검증에서 발견해 수정한 결함
+
+| 영역 | 내용 |
+|------|------|
+| 학습-서빙 검사 | 실행 시간이 Entra 토큰 수명을 넘으면 마지막 호출이 401로 실패했다. `caller_token`이 만료 2분 전부터 `az account get-access-token --scope <audience>/.default`로 토큰을 다시 받는다 |
+| 게이트웨이 검사 | 모델 게시 직후 APIM 정책 반영 전(2~9초)에 호출해 실패할 수 있었다. `wait_until_served`가 모델 목록에 나타날 때까지 기다린다 |
+| 운영 지표 | 관리형 Kueue 지표 엔드포인트가 인증 없는 HTTP라 ServiceMonitor를 HTTP `http` 포트로 바꾸고 토큰 수집 권한을 지웠다 |
+
+* 관찰
+  * 만료 토큰: `exp` 203초 뒤 호출은 200, 368초 뒤 호출은 401이었다. `validate-azure-ad-token`의 시계 오차 허용(약 5분) 때문이다. 만료 토큰 검사는 `exp` 5분 이후에 실행한다.
+* 확인하지 않은 항목: 확장 자동 부 버전 업그레이드 후 동작, 게이트웨이 스트림 검사 3건, 사설 API 서버 접속
 
 ## 다음 단계
 
