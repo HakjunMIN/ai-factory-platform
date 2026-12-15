@@ -12,10 +12,9 @@ description: APIM 한 곳에서 Entra 토큰, 구독 키, 모델별 app role로 
   * 정책: [policy.xml.tmpl](../../platform/apim/policy.xml.tmpl), [apim.py](../../scripts/lib/apim.py), [model_api.py](../../scripts/model_api.py)
   * 설정: [models.json](../../config/models.json)(모델 카탈로그), [api-auth.json](../../config/api-auth.json)(Entra tenant와 audience)
   * live 검증: [conftest.py](../../tests/live/conftest.py), [test_gateway.py](../../tests/live/test_gateway.py), [stream_backend.py](../../tests/fixtures/stream_backend.py)
-* 현재 상태: 단위 테스트, 정책 렌더링, Bicep 컴파일, Checkov까지 검증했다. APIM 배포, 정책 적용, live 검증은 승인 전 수행하지 않는다.
-  로컬 XML 검사는 APIM runtime 검증을 대신하지 않는다.
+* 현재 상태: 정적 검증과 검증 프로필의 APIM 배포·정책 적용을 완료했다. 관리형 확장 전환 후 게이트웨이 검사 11건 중 8건을 통과했고 3건은 실행하지 않았다([Azure live 검증 결과](#azure-live-검증-결과)). 추가 배포와 live 검증은 승인 후 수행한다.
 * 선행 조건
-  * [01. 사전 준비](01-prerequisites.md)의 배포 완료, `outputs/deployment.json`
+  * [02. 배포](02-platform-bootstrap.md#배포) 완료, `outputs/deployment.json`
   * AKS 모델: [05. 사설 HTTPS 모델 서빙](05-serving.md)의 Gateway와 RayService가 응답
   * Foundry 모델: `deployFoundryModel=true` 배포, outputs의 `foundryDeploymentName`
   * Entra API 앱 등록 권한([01. 권한과 Entra 준비](01-prerequisites.md#권한과-entra-준비)의 API 앱 등록자)
@@ -221,6 +220,10 @@ export PRIVATE_SERVING_CA_THUMBPRINT="$(openssl x509 -in private-ca.pem -noout -
 * 잘못된 audience 토큰은 테스트가 `az account get-access-token --resource https://management.azure.com/`으로 직접 받는다.
 * 토큰은 환경 변수로만 전달하고 파일이나 셸 기록에 남기지 않는다. 테스트는 토큰과 구독 키를 출력하지 않는다.
 * 서비스 주체 토큰은 운영자 `az` 로그인과 섞이지 않도록 임시 설정 디렉터리에서 받고, 받은 뒤 디렉터리를 삭제한다.
+* 아래 예시를 실행할 셸에 다음 값을 설정한다. 테스트 앱에는 [07의 app role 할당](07-developer-portal.md)에 따라 `Models.Aks.Invoke` Application 권한과 관리자 동의를 준비한다.
+  * `TENANT_ID`: API 앱이 속한 Entra 테넌트 ID. `TEST_CLIENT_ID`: 토큰을 요청할 테스트 클라이언트 앱의 client ID
+  * `TEST_CLIENT_CERT`: 클라이언트 인증서와 개인 키가 함께 든 로컬 PEM 파일 경로. 저장소 밖에서 관리한다.
+  * `API_AUDIENCE`: API 앱의 Application ID URI(예: `api://<API 앱 client ID>`). 명령에서 `/.default`를 붙인다. v2 토큰의 `aud`에 쓰는 client ID 단독 값과 구분한다.
 
 ```bash
 cfg="$(mktemp -d)"
@@ -230,13 +233,13 @@ export MODEL_API_TOKEN="$(AZURE_CONFIG_DIR="$cfg" az account get-access-token --
 rm -rf "$cfg"
 ```
 
-* `MODEL_API_RESTRICTED_TOKEN`은 role을 할당하지 않은 두 번째 테스트 클라이언트로 같은 방법으로 받는다.
+* `MODEL_API_RESTRICTED_TOKEN`은 `Models.Aks.Invoke` 없이 `Models.Foundry.Invoke`만 할당한 두 번째 클라이언트로 받는다. 위 명령에서 클라이언트 ID·인증서와 토큰을 저장할 변수명을 바꾼다. 할당 필수 설정에서도 토큰을 발급받을 수 있어야 한다.
 * `MODEL_API_EXPIRED_TOKEN`은 같은 방법으로 받은 토큰을 만료 시각(`exp`)이 지난 뒤 사용한다.
   * `exp` 직후에는 아직 거부되지 않는다. 검증 배포에서 `exp` 203초 뒤 호출은 200, 368초 뒤 호출은 401이었다. `validate-azure-ad-token`의 시계 오차 허용(약 5분)으로 판단한다. `exp`에서 5분 이상 지난 뒤 실행한다.
 
 ### live 실행 절차
 
-1. VNet에 연결된 관리 호스트에서 stream backend를 실행한다. APIM 서브넷에서 이 호스트의 8080 포트로 가는 통신을 검증 시간 동안만 허용한다.
+1. VNet에 연결된 관리 호스트에서 stream backend를 실행한다. APIM 서브넷과 테스트 호스트에서 이 호스트의 TCP 8080에 연결할 수 있도록 검증 시간 동안만 허용한다. 검증 프로필도 전체 실행에는 이 연결이 필요하다.
 
    ```bash
    .venv/bin/python -m tests.fixtures.stream_backend --port 8080 --interval 0.5
@@ -285,12 +288,15 @@ rm -rf "$cfg"
   * `--run-live` 옵션을 `tests/live/conftest.py`에만 등록하면 저장소 루트에서 `pytest tests --run-live` 실행 시 옵션을 인식하지 못했다.
     옵션 등록을 `tests/conftest.py`로 옮기고 루트 실행 테스트를 추가했다.
 
-### Azure 배포 후 확인할 항목
+### Azure live 검증 결과
 
-* live 테스트 8종 전체 통과
-* 포털 origin에서 실제 브라우저 preflight와 호출
-* Foundry 경로: APIM 관리 ID 토큰으로 Foundry 배포 호출, 비스트리밍·스트리밍 응답
-* AKS 경로: APIM 서브넷에서 사설 서빙 IP 443 호출, 인증서 체인·이름 검증 통과(사설 CA이면 thumbprint 지정 상태)
+* [09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록): Helm 구성에서는 CORS 2건, 관리형 확장 전환 후에는 게이트웨이 11건 중 8건이 통과했다. 두 실행의 건수는 합산하지 않는다.
+* 포털 콘솔에서 두 모델 호출을 확인했다. 별도 학습-서빙 종단 검사에서는 APIM을 통해 실제 AKS 모델의 chat과 SSE 이벤트가 순차적으로 도착하는 것을 확인했다. 테스트 backend를 쓰는 검사와는 별개다.
+
+### 추가 확인할 항목
+
+* 테스트 backend가 필요한 미실행 3건: 요청 제한, 스트림 순차 수신과 fallback 방지, 호출자 자격 증명 미전달
+* Foundry 경로의 비스트리밍·스트리밍 응답을 각각 확인하고 사용한 인증 경로 기록
 * Application Insights에 요청 본문과 헤더가 기록되지 않음
 * 4분 이상 이벤트가 없는 스트림의 연결 종료 동작
 

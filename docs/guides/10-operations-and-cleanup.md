@@ -102,7 +102,9 @@ kubectl --context "$AKS_NAME" -n kube-system port-forward <ama-metrics replica P
 
 * vLLM TTFT는 엔진에 요청이 도착한 시점부터 잰다. APIM과 Ray Serve 경유 시간을 포함한 지연은 [measure.py](../../samples/client/measure.py)로 확인한다([09. 지연 측정](09-validation.md#지연-측정)).
 
-* 대기 요청이 계속 늘고 KV 캐시 사용률이 1에 가까우면 서빙 GPU가 포화 상태다. RayService replica 또는 서빙 노드를 늘린다([05. 서빙](05-serving.md)).
+* 대기 요청이 계속 늘고 KV 캐시 사용률이 1에 가까우면 서빙 GPU 포화를 의심한다. 노드만 늘려도 처리량이 늘지는 않는다.
+  * [RayService 템플릿](../../samples/serving/rayservice.yaml.tmpl)은 Ray Serve의 `min_replicas`·`max_replicas`와 GPU worker의 `replicas`·`minReplicas`·`maxReplicas`가 모두 1이다. 확장하려면 replica와 GPU worker 수를 함께 조정한다.
+  * 기존·신규 revision이 동시에 쓸 GPU를 합산해 Azure vCPU quota와 `serveMaxCount`를 확인한다. 상한을 바꾸면 [02. 배포](02-platform-bootstrap.md#배포)와 부트스트랩으로 노드 풀과 namespace quota를 맞춘 뒤 [05. 서빙](05-serving.md) 절차를 따른다.
 * 학습 GPU는 설계상 사용률이 100%에 가까우므로 서빙 포화는 대기 요청으로 판단한다.
 
 ### 학습 대기열
@@ -403,18 +405,28 @@ done
    az aks show --resource-group <리소스 그룹> --name <AKS 이름> --query powerState.code -o tsv  # Stopped
    ```
 
-4. APIM을 삭제하고 soft delete 상태에서 영구 삭제한다. 영구 삭제하지 않으면 48시간 동안 같은 이름으로 재배포할 수 없다.
-
-   ```bash
-   az apim delete --resource-group <리소스 그룹> --name <APIM 이름> --yes
-   az apim deletedservice purge --service-name <APIM 이름> --location <지역>
-   ```
-
-* 남는 비용: ACR Premium, Storage, Private Endpoint, Log Analytics 보존, 공용 IP 등. 중지 후 비용 관리에서 실제 일 비용을 확인한다.
+* AKS 중지로 APIM이 중지되지는 않는다. APIM을 유지하면 해당 요금과 ACR Premium, Storage, Private Endpoint, Log Analytics 보존, 공용 IP 등의 비용이 남는다. 중지 후 비용 관리에서 실제 일 비용을 확인한다.
 * 재개
   * `az aks start`로 클러스터를 시작한다. 중지 후 15~30분 지나서 시작한다. API 서버 IP가 바뀔 수 있고, 노드 수는 autoscaler 범위가 아니라 실행 중인 작업에 맞춰 시작한다.
-  * 같은 매개변수로 `infra/main.bicep`을 다시 배포해 APIM을 만들고, [06](06-model-api.md)과 [07](07-developer-portal.md)의 게시 절차를 다시 실행한다.
+  * APIM을 유지했다면 다시 만들지 않는다. 삭제한 RayService는 [05](05-serving.md)에 따라 다시 배포하고 Ready를 확인한 뒤 [07](07-developer-portal.md)에서 공개를 해제했던 모델을 다시 게시한다.
 * 리전에 용량이 부족하면 중지한 클러스터를 다시 시작하지 못할 수 있다. 근거: [AKS 클러스터 중지와 시작](https://learn.microsoft.com/azure/aks/start-stop-cluster)
+
+### 선택 사항: APIM 삭제와 영구 삭제
+
+> [!WARNING]
+> AKS 일시 중지에 필요하지 않다. APIM 삭제 시 포털과 Foundry를 포함한 모든 모델 API 호출이 중단된다. 영구 삭제(purge)는 되돌릴 수 없다. 각 작업을 별도로 승인받는다.
+
+1. 삭제 전에 포털 콘텐츠, 수동 구성한 IdP·OAuth 서버, 구독·승인 내역과 복원 방법을 보관한다. Bicep만으로 복구되지 않는다. 인증 정보와 구독 키는 저장소에 남기지 않는다.
+2. APIM의 시스템 할당 관리 ID `principalId`와 [apim.bicep](../../infra/modules/apim.bicep)의 역할 할당 두 건을 기록한다. Application Insights의 `telemetryPublisher`와 Foundry 계정의 `foundryInvoker` 각각에 대해 **역할 할당 리소스 ID**, 범위, 역할, 주체를 보관한다.
+3. 대상 구독·리소스 그룹·이름을 확인하고 삭제 승인 후에만 `az apim delete --resource-group <리소스 그룹> --name <APIM 이름> --yes`를 실행한다.
+4. [soft delete 보존 기간](https://learn.microsoft.com/azure/api-management/soft-delete)은 48시간이다. 기존 인스턴스가 필요하면 이 기간에 복구한다. 보존 중에는 같은 이름으로 새 인스턴스를 만들 수 없다.
+5. 보존 기간이 끝나기 전에 영구 삭제하기로 별도 승인한 경우에만 `az apim deletedservice purge --service-name <APIM 이름> --location <지역>`을 실행한다. 인스턴스 Contributor 외에 구독 범위의 `Microsoft.ApiManagement/deletedservices/read`와 `Microsoft.ApiManagement/locations/deletedservices/delete`가 필요하다. 리소스 그룹 권한만으로는 부족하다.
+
+### 영구 삭제 후 같은 이름으로 새 APIM 생성
+
+1. AKS를 시작한 뒤 기존 역할 할당 두 건이 남았는지 확인한다. [Bicep](../../infra/modules/apim.bicep)은 APIM 리소스 ID를 사용해 역할 할당 이름을 결정한다. 같은 이름으로 재생성하면 관리 ID 주체는 달라져도 할당 이름은 같을 수 있어 [RoleAssignmentUpdateNotPermitted](https://learn.microsoft.com/azure/role-based-access-control/troubleshooting?tabs=bicep)가 발생할 수 있다. 기록한 ID·범위·역할·기존 주체가 모두 일치하는 잔여 할당만 권한 있는 관리자가 제거한다.
+2. `unset TEST_CONSOLE_AUTHORIZATION_SERVER`와 `export MODEL_API_PRODUCT_PUBLISHED=false`로 시작한다. 같은 구독과 배포 프로필에서 [02. 배포](02-platform-bootstrap.md#배포)의 `what-if`를 검토한 뒤 재배포하고 outputs를 갱신한다. 새 `principalId`와 두 역할 할당을 확인한다.
+3. [05](05-serving.md)의 서빙 상태를 확인하고 [06](06-model-api.md)의 정책을 적용한다. [07](07-developer-portal.md)에 따라 IdP·OAuth 서버와 포털 콘텐츠를 복원한 뒤 콘솔 설정과 Product 공개를 반영한다. 구독·승인과 클라이언트 키를 다시 확인하고 실제 호출을 검증한다.
 
 ## 전체 환경 삭제
 
@@ -433,7 +445,7 @@ az group delete --name <리소스 그룹>
 | 리소스 | 보존 기간 | 같은 이름으로 재배포하려면 |
 |------|------|------|
 | Key Vault | 90일, purge protection | `az keyvault recover --name <이름>`으로 복구. 영구 삭제 불가 |
-| APIM | 48시간 | `az apim deletedservice purge --service-name <이름> --location <지역>` |
+| APIM | 48시간 | 보존 기간 만료를 기다리거나 [별도 승인 후 영구 삭제](#선택-사항-apim-삭제와-영구-삭제) |
 | Foundry | 48시간 | `az cognitiveservices account purge --name <이름> --resource-group <리소스 그룹> --location <지역>` |
 
 * Key Vault를 복구하지 않으려면 다른 `namePrefix` 또는 다른 리소스 그룹으로 배포한다.
@@ -451,14 +463,16 @@ az group delete --name <리소스 그룹>
   * 네임스페이스, 리소스 그룹, 구독 대상 없음
 * 관측·알림 정의 검사
   * `tests/test_infra_contract.py`: Prometheus·로그 경로, AKS 지표·로그·감사 연결, 기본 알림 범위, 알림 값의 매개변수화
-  * `tests/test_platform_manifests.py`: DCGM 수집, 두 네임스페이스의 Ray PodMonitor, Kueue 토큰 권한, 수집기 Secret 읽기 범위, NetworkPolicy
+  * `tests/test_platform_manifests.py`: DCGM 수집, 두 네임스페이스의 Ray PodMonitor, 관리형 Kueue 지표 프록시의 HTTP `/metrics` 수집과 수집용 토큰·Secret·RBAC 객체가 없는지 확인, NetworkPolicy
 * 실행 명령과 전체 결과는 [09. 정적 검증](09-validation.md#정적-검증)에 있다.
 
 ### Azure live 검증 결과
 
+#### 관리형 확장 전환 전(Helm)
+
 * 환경: [09. 검증 프로필](09-validation.md#검증-프로필). 전체 기록은 [09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록)에 있다.
 * 확인한 항목
-  * 학습 대기열 PromQL: `training-gpu` GPU nominal quota 2, 사용량, 대기 workload, admission 대기 시간 조회. ClusterQueue 지표는 `enableClusterQueueResources` 설정을 추가한 뒤 수집됐다.
+  * 학습 대기열 PromQL: `training-gpu` GPU nominal quota 2, 사용량, 대기 workload, admission 대기 시간 조회. 당시 Helm 구성에서는 `enableClusterQueueResources` 설정을 추가한 뒤 ClusterQueue 지표가 수집됐다.
   * GPU PromQL: 학습 중 학습 풀 노드 2대의 `DCGM_FI_DEV_GPU_UTIL` 최대 100, `DCGM_FI_DEV_FB_USED` 최대 74,348MiB
   * 로그 KQL 4종(`ContainerLogV2`, `KubeEvents`, `AKSAuditAdmin`, `AppRequests`)을 이 문서의 쿼리 그대로 실행
     * `KubeEvents`: Spot 용량 부족 시 서빙 GPU Pod의 `FailedScheduling` 기록. autoscaler `FailedToScaleUpGroup`은 `kube-system`에 기록돼 이 쿼리에는 나오지 않았다.

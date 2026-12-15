@@ -17,7 +17,7 @@ description: viggo 데이터셋 게시, 학습 이미지 빌드, Kueue 학습 �
 * 선행 조건
   * [02. 플랫폼 부트스트랩](02-platform-bootstrap.md) 완료, `enableGpu=true` 배포
   * `outputs/deployment.json`([02. 배포](02-platform-bootstrap.md#배포)에서 생성)
-  * VNet에 연결된 관리 호스트, 모델 개발자 그룹 구성원
+  * 모델 개발자 그룹 구성원, VNet에 연결된 관리 호스트([검증 프로필](09-validation.md#검증-프로필)은 허용된 운영자 PC)
 
 ## 기준 예제
 
@@ -71,7 +71,7 @@ description: viggo 데이터셋 게시, 학습 이미지 빌드, Kueue 학습 �
 * 전체 의존성 169개를 [requirements.txt](../../samples/training/requirements.txt)에 고정한다. 재생성 명령은 [requirements.in](../../samples/training/requirements.in) 상단에 있다.
 * LLaMA-Factory 0.9.5는 Ray Train 대신 `ray.remote` worker를 쓰고 `MASTER_ADDR` 기본값이 head 주소다.
   head가 `num-cpus 0`이고 GPU가 없는 이 구성과 맞지 않아 공식 예제와 같은 0.9.4로 고정한다.
-* transformers 4.57.1은 LLaMA-Factory 0.9.4 상한(4.57.1 이하)과 Task 6 vLLM 0.18.0 범위(4.56 이상 5 미만)를 함께 만족한다.
+* transformers 4.57.1은 LLaMA-Factory 0.9.4 상한(4.57.1 이하)과 [05. 서빙](05-serving.md)의 vLLM 0.18.0 범위(4.56 이상 5 미만)를 함께 만족한다.
 * 버전 변경 시 [versions.json](../../config/versions.json)과 `requirements.in`을 함께 바꾸고 lock을 재생성한 뒤 테스트한다.
   `test_training_image_uses_pinned_base_and_lock`이 기반 이미지, lock, RayJob `rayVersion`의 불일치를 검출한다.
 
@@ -260,7 +260,8 @@ kubectl --context "$AKS_NAME" -n model-training port-forward "svc/$CLUSTER-head-
 | adapter 체크포인트가 1개가 아님 | `FAILED`, 게시 없음 | submitter 로그 |
 | 업로드 실패 | `FAILED`, manifest 미게시 | submitter 로그 |
 
-* worker Pod가 `exceeded quota: gpu`로 막혔다면 GPU를 잡고 있던 다른 RayCluster가 삭제됐는지 확인한 뒤, annotation을 갱신해 KubeRay가 바로 다시 조정하게 한다.
+* worker Pod가 `exceeded quota: gpu`로 막혔다면 모델 개발자는 run id, RayCluster 이름과 이벤트를 플랫폼 관리자에게 전달한다. [모델 개발자 Role](../../platform/policies/rbac.yaml)은 RayCluster 조회만 허용한다.
+* **플랫폼 관리자**는 GPU를 사용하던 다른 RayCluster가 삭제됐는지 확인한 뒤 `CLUSTER`에 대기 중인 RayCluster 이름을 설정한다. 다음 명령은 `patch` 권한으로 annotation을 갱신해 KubeRay가 바로 다시 조정하게 한다.
 
   ```bash
   kubectl --context "$AKS_NAME" -n model-training annotate raycluster "$CLUSTER" ai-platform/requeue="$(date -u +%s)" --overwrite
@@ -316,6 +317,8 @@ artifacts/training/<run-id>/
 | 게시 후 adapter 변조 | 다운로드 시 SHA-256 불일치로 거부, 임시 디렉터리 정리 |
 
 ### Azure live 검증 결과
+
+아래는 마지막의 관리형 확장 전환 후 기록을 제외하고 Helm 구성에서 얻은 결과다.
 
 * 환경: [검증 프로필](09-validation.md#검증-프로필), 학습 worker 2개, 각 Spot `Standard_NC24ads_A100_v4`(A100 80GB 1개). 전체 기록은 [09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록)에 있다.
 * 흐름: 제출(suspend) → Kueue 승인 → autoscaler `TriggeredScaleUp` trainpool 0→2 → 실행 → `SUCCEEDED`

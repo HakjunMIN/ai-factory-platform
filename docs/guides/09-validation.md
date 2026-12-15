@@ -18,9 +18,9 @@ description: Azure를 변경하지 않는 정적 검증, 배포 전후 사전 �
 | 단계 | 명령 | Azure 영향 | 실행 위치 | 결과 상태 |
 |------|------|------|------|------|
 | 정적 검증 | `scripts/validate.sh` | 없음 | 개발 PC, CI | PASS, FAIL, NOT RUN, SKIPPED |
-| 배포 전 점검 | `scripts/preflight.sh --resource-group <rg>` | 읽기 전용 | `az login` 가능한 PC | PASS, FAIL, UNVERIFIED, N/A |
-| 배포 후 점검 | `scripts/preflight.sh --context <outputs.json>` | 읽기 전용 | VNet 연결 관리 호스트(검증 프로필: 운영자 PC) | PASS, FAIL, UNVERIFIED, N/A |
-| 게이트웨이 live | `tests/live/test_gateway.py` | 임시 API·backend·구독 생성 후 삭제 | 관리 호스트(검증 프로필: 운영자 PC) | pytest 결과 |
+| 배포 전 점검 | `scripts/preflight.sh --resource-group "$RESOURCE_GROUP" --params "$PARAMS" --certificate serving-chain.pem` | 읽기 전용 | `az login` 가능한 PC | PASS, FAIL, UNVERIFIED, N/A |
+| 배포 후 점검 | `scripts/preflight.sh --context outputs/deployment.json --params "$PARAMS" --certificate serving-chain.pem` | 읽기 전용 | VNet 연결 관리 호스트(검증 프로필: 운영자 PC) | PASS, FAIL, UNVERIFIED, N/A |
+| 게이트웨이 live | `tests/live/test_gateway.py` | 임시 API·backend·구독 생성 후 삭제 | 테스트 호스트와 APIM 양쪽에서 접근 가능한 [테스트 backend](#게이트웨이) 필요 | pytest 결과 |
 | 격리 live | `tests/live/test_isolation.py` | GPU 미사용 RayJob 1개 생성 후 삭제 | 관리 호스트, 공용망 검사만 VNet 외부(검증 프로필: 모두 운영자 PC) | pytest 결과 |
 | 학습-서빙 live | `tests/live/test_training_to_serving.py` | GPU 학습·export·서빙 변경, APIM 정책 변경 | 관리 호스트(검증 프로필: 운영자 PC) | pytest 결과 |
 | 지연 측정 | `python -m samples.client.measure` | 모델 호출만 | 에이전트 개발 환경 | 측정 보고서 |
@@ -31,11 +31,11 @@ description: Azure를 변경하지 않는 정적 검증, 배포 전후 사전 �
 ## 검증 프로필
 
 [validation-spot.bicepparam](../../infra/parameters/validation-spot.bicepparam)은 예산을 제한한 단기 Azure 검증용 매개변수 파일이다.
-VNet에 연결된 관리 호스트 없이 운영자 PC에서 배포와 live 검증을 수행한다. 운영 배포에는 사용하지 않는다.
+운영자 PC에서 배포와 live 테스트를 실행할 수 있다. 다만 게이트웨이 전체 검증에는 [VNet 내 테스트 backend와 연결 경로](#게이트웨이)가 별도로 필요하다. 운영 배포에는 사용하지 않는다.
 
 | 항목 | 기본 배포([example.bicepparam](../../infra/parameters/example.bicepparam)) | 검증 프로필 |
 |------|------|------|
-| GPU 풀 | 정규 가격, 학습 0~4노드, 서빙 1~2노드 | Spot, 학습 0~2노드, 서빙 0~2노드 |
+| GPU 풀 | 기본 미생성(`enableGpu=false`). 활성화 시 정규 가격, 학습 0~4노드, 서빙 1~2노드 | Spot, 학습 0~2노드, 서빙 0~2노드 |
 | 시스템·CPU 풀 | 시스템 2~3노드, CPU 1~3노드 | 시스템 1~3노드, CPU 1~2노드 |
 | AKS 티어 | Standard | Free(가동 시간 SLA 없음) |
 | Storage 중복 | `Standard_ZRS` | `Standard_LRS` |
@@ -79,12 +79,13 @@ VNet에 연결된 관리 호스트 없이 운영자 PC에서 배포와 live 검�
 
 * GPU 외 고정 비용은 하루 약 USD 50(로그 수집량과 Private Endpoint 제외)이다. 3일 검증의 예상 비용은 USD 150~250이다.
 * 리소스 그룹에 비용 예산과 50%, 80%, 100% 알림을 만든다. 예산은 알림만 보내고 지출을 막지 않는다.
-* 검증이 끝나면 [10의 검증 환경 일시 중지](10-operations-and-cleanup.md#검증-환경-일시-중지)로 GPU 노드를 0으로 줄이고 AKS를 중지하고 APIM을 삭제한다.
+* 검증이 끝나면 [10의 검증 환경 일시 중지](10-operations-and-cleanup.md#검증-환경-일시-중지)에 따라 GPU 노드를 0으로 줄이고 AKS를 중지한다. APIM 삭제·영구 삭제는 별도 승인이 필요한 선택 작업이다.
 
 ```bash
-# 예시 값. 위 표의 나머지 환경 변수도 설정한다.
-export AZURE_LOCATION=japaneast OPERATOR_IP_RANGES=203.0.113.10/32
-scripts/preflight.sh --resource-group <rg> --params infra/parameters/validation-spot.bicepparam --certificate serving-chain.pem
+# 위 표의 나머지 환경 변수도 설정한다. 문서용 203.0.113.10/32는 점검을 통과하지 않는다.
+export RESOURCE_GROUP='<리소스 그룹>' AZURE_LOCATION=japaneast OPERATOR_IP_RANGES='<실제 공용 송신 IPv4>/32'
+PARAMS=infra/parameters/validation-spot.bicepparam
+scripts/preflight.sh --resource-group "$RESOURCE_GROUP" --params "$PARAMS" --certificate serving-chain.pem
 ```
 
 ## 정적 검증
@@ -115,17 +116,20 @@ live      NOT RUN  needs approval and a deployment: --live --context <outputs.js
 
 ## 사전 점검
 
+`RESOURCE_GROUP`에 대상 리소스 그룹 이름을 넣고 기본 배포는 `PARAMS=infra/parameters/example.bicepparam`, [검증 프로필](#검증-프로필)은 `PARAMS=infra/parameters/validation-spot.bicepparam`을 설정한다.
+배포 전후 모두 [02. 배포](02-platform-bootstrap.md#배포)와 같은 파일과 환경 변수 값을 사용한다. `--context`는 리소스 그룹과 호스트 점검 정보를 제공하지만 매개변수 파일을 선택하지 않는다. `--params`를 생략하면 Spot 배포도 기본 예제의 quota·운영자 IP·Foundry 설정으로 점검한다.
+
 ### 배포 전
 
 ```bash
-scripts/preflight.sh --resource-group <rg> --params infra/parameters/example.bicepparam --certificate serving-chain.pem
+scripts/preflight.sh --resource-group "$RESOURCE_GROUP" --params "$PARAMS" --certificate serving-chain.pem
 ```
 
 | 점검 항목 | 내용 | 미확인 처리 |
 |------|------|------|
 | `tools.*` | az 2.86.0, Bicep 0.49.2, Azure CLI `k8s-extension` 1.9.3 이상, kubectl, kubelogin, docker 설치. Helm은 점검하지 않음 | 버전을 읽지 못하면 UNVERIFIED. `k8s-extension` 미설치는 FAIL |
 | `params`, `account` | 매개변수 build 결과, 로그인 계정 | build 실패는 FAIL이며 이후 점검 미실행. 로그인 실패는 `account` FAIL과 `azure` UNVERIFIED |
-| `providers` | 필수 리소스 공급자 등록 | 목록 조회 실패 시 UNVERIFIED |
+| `providers` | 스크립트에 정의된 공급자 등록. `Microsoft.Monitor`, `Microsoft.AlertsManagement`, `Microsoft.EventGrid`는 [01에서 별도 확인](01-prerequisites.md#권한과-entra-준비) | 목록 조회 실패 시 UNVERIFIED |
 | `role.deployer` | Owner 또는 Contributor와 RBAC 관리 역할 | 조회 실패 시 UNVERIFIED. 사용자 지정 역할과 PIM 활성 전 역할은 평가하지 않음 |
 | `group.*` | AKS 관리자, 모델 개발자 Entra 그룹 존재 | 권한 부족은 UNVERIFIED |
 | `apim.sku` | 리전의 APIM Standard v2 제공 | 목록에 없으면 UNVERIFIED |
@@ -146,7 +150,7 @@ openssl pkcs12 -in serving-tls.pfx -nokeys -out serving-chain.pem
 ### 배포 후
 
 ```bash
-scripts/preflight.sh --context outputs/deployment.json --certificate serving-chain.pem
+scripts/preflight.sh --context outputs/deployment.json --params "$PARAMS" --certificate serving-chain.pem
 ```
 
 * 관리 호스트에서 실행한다. 배포 전 항목에 다음 항목을 더한다.
@@ -182,7 +186,8 @@ scripts/preflight.sh --context outputs/deployment.json --certificate serving-cha
 
 ### 게이트웨이
 
-* 절차와 입력은 [06의 live 검증](06-model-api.md#live-검증)에 있다.
+* [06의 live 검증](06-model-api.md#live-검증)에 있는 환경 변수 4개는 게이트웨이 테스트를 일부만 선택해도 필요하다. `MODEL_API_STREAM_BACKEND_URL` 등 필수 입력이 없으면 시작 전에 종료 코드 4로 중단한다.
+* 전체 검사와 `scripts/validate.sh --live`에는 [테스트 backend](../../tests/fixtures/stream_backend.py)가 필요하다. APIM과 테스트 호스트 모두 VNet 내 backend의 TCP 8080에 연결할 수 있어야 한다. 운영자 IP 허용만으로 이 경로가 생기지 않는다.
 
 ### 격리
 
@@ -224,7 +229,7 @@ kubectl --context "$AKS_NAME" -n model-training get events --field-selector invo
 
 * 실제 학습 성공, artifact 검증, export, RayService revision 일치, APIM 호출을 한 번에 확인한다. GPU 없는 실행은 이 검증을 대체하지 않는다.
 * 비용과 변경
-  * 학습 queue GPU `trainMaxCount`개(기본 4, 검증 프로필 2)를 학습과 export 동안 사용하고, 서빙 전환 중 GPU 1개를 추가로 사용한다.
+  * 학습은 `trainMaxCount`개(정규 GPU 활성화 시 기본 4, 검증 프로필 2), 평가·export는 같은 큐에서 GPU 1개를 요청한다. 서빙은 정상 상태 1개, 기존 revision과 새 revision이 겹칠 때 2개를 사용한다. 노드 축소 지연으로 과금 노드 수는 GPU 요청 수보다 많을 수 있다.
   * RayService `qwen-finetuned`가 새 revision으로 바뀌고 APIM 정책이 새 revision을 게시한다. 공개 중인 별칭의 revision 변경을 승인(`--allow-published-change`)한 상태로 배포한다.
   * 운영 배포가 아닌 검증용 배포에서 실행한다.
 * 스트림 검사: 응답 이벤트가 한 번에 도착하지 않고 0.05초 이상에 걸쳐 도착해야 한다. 게이트웨이 live 검사는 테스트 backend를 쓰므로 AKS Gateway(Istio)와 Ray Serve 구간의 버퍼링은 이 검사만 확인한다.
@@ -318,6 +323,8 @@ Baseline from this client, prompt and load; not an SLO.
 
 ### Azure live 검증 기록
 
+#### 관리형 확장 전환 전(Helm)
+
 * 일시: 2026-12-11 ~ 2026-12-12(UTC)
 * 환경: [검증 프로필](#검증-프로필), 리소스 그룹 예산 USD 1,000(50·80·100% 알림)
   * 리전: `japaneast` 단일 리전. 검증 구독의 Korea Central에서 A100 SKU가 조회되지 않아 AKS를 GPU 노드와 같은 리전에 두었다.
@@ -393,7 +400,7 @@ Baseline from this client, prompt and load; not an SLO.
 * 확인하지 않은 항목
   * 기본 배포([example.bicepparam](../../infra/parameters/example.bicepparam))의 사설 전용 구성과 사설 API 서버 접속
   * 4 GPU 학습, 정규 가격 GPU 노드
-  * 게이트웨이 live 9건, 학습-서빙 자동 검사(아래 관리형 확장 전환 후 기록에서 실행)
+  * 게이트웨이 live 9건과 학습-서빙 자동 검사. 전환 후에는 게이트웨이 11건 중 8건과 학습-서빙 자동 검사를 실행했다.
   * `ServingRequestsWaiting` 알림 발생: 동시 12 부하에서도 대기 요청이 0이었다. 한 호출자의 부하는 APIM rate limit에 먼저 걸려 엔진 대기열을 만들지 못한다.
   * 테스트 콘솔의 authorization code 로그인 성공 경로
 
@@ -410,7 +417,7 @@ KubeRay·Kueue를 Helm 설치에서 AKS 관리형 확장(`kuberay` `1.7.0-aks.0.
 | 대상 | 결과 | 비고 |
 |------|------|------|
 | 격리 `test_isolation.py` | 9 passed, 1 skipped | skip 사유는 위와 같다 |
-| 게이트웨이 `test_gateway.py` | 8 passed | 7건 실행 후 만료 토큰 검사 1건을 따로 실행했다. 스트림 테스트 backend가 필요한 3건은 실행하지 않았다 |
+| 게이트웨이 `test_gateway.py` | 11건 중 8 passed | 7건 실행 후 만료 토큰 검사 1건을 따로 실행했다. 테스트 backend가 필요한 요청 제한, 스트림 순차 수신, 호출자 자격 증명 미전달 3건은 미실행 |
 | 학습-서빙 `test_training_to_serving.py` 1차 | 실패 | 학습·export·서빙·게시는 통과했다. 87분 실행 중 시작 시 받은 `MODEL_API_TOKEN`이 만료돼 마지막 모델 호출이 401이었다 |
 | 학습-서빙 `test_training_to_serving.py` 2차 | 1 passed(57분 42초) | 토큰 갱신을 추가한 뒤 실행 |
 
@@ -433,7 +440,7 @@ KubeRay·Kueue를 Helm 설치에서 AKS 관리형 확장(`kuberay` `1.7.0-aks.0.
 
 * 관찰
   * 만료 토큰: `exp` 203초 뒤 호출은 200, 368초 뒤 호출은 401이었다. `validate-azure-ad-token`의 시계 오차 허용(약 5분) 때문이다. 만료 토큰 검사는 `exp` 5분 이후에 실행한다.
-* 확인하지 않은 항목: 확장 자동 부 버전 업그레이드 후 동작, 게이트웨이 스트림 검사 3건, 사설 API 서버 접속
+* 확인하지 않은 항목: 확장 자동 부 버전 업그레이드 후 동작, 위 게이트웨이 검사 3건, 사설 API 서버 접속
 
 ## 다음 단계
 

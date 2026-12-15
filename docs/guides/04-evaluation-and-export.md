@@ -11,7 +11,7 @@ description: 학습 adapter를 고정 base 모델에 병합하고 viggo test spl
   * 평가: [evaluate.py](../../samples/evaluation/evaluate.py)
   * 병합·평가·게시 작업: [export_model.py](../../samples/evaluation/export_model.py), [rayjob.yaml.tmpl](../../samples/evaluation/rayjob.yaml.tmpl),
     [submit.sh](../../samples/evaluation/submit.sh), [submit_values.py](../../samples/evaluation/submit_values.py)
-  * 추론 이미지(평가와 Task 6 서빙 공용): [Dockerfile](../../samples/serving/Dockerfile), [requirements.in](../../samples/serving/requirements.in),
+  * 추론 이미지(평가와 [05. 서빙](05-serving.md) 공용): [Dockerfile](../../samples/serving/Dockerfile), [requirements.in](../../samples/serving/requirements.in),
     [requirements.txt](../../samples/serving/requirements.txt), [.dockerignore](../../.dockerignore)
   * RayJob 공통 실행 함수: [runtime.py](../../samples/common/runtime.py)
 * 현재 상태: 단위 테스트, 렌더링, 실제 viggo test split 파싱을 검증했다. 검증 프로필 Azure 배포에서 이미지 build·push, Spot A100 GPU 병합·평가·게시까지 실행했다(아래 [Azure live 검증 결과](#azure-live-검증-결과)).
@@ -63,7 +63,7 @@ description: 학습 adapter를 고정 base 모델에 병합하고 viggo test spl
 | RayJob 제출·조회·삭제 | 모델 개발자 그룹 | [02. 모델 개발자 권한](02-platform-bootstrap.md#모델-개발자-권한) |
 | 병합·평가 중 Blob 읽기·쓰기 | GPU worker의 `train-workload` service account(training 관리 ID) | `datasets`, `artifacts`, `models` 컨테이너의 Storage Blob Data Contributor(Bicep 할당) |
 | 평가 결과 확인(선택) | 결과 확인자 | `artifacts` 컨테이너의 Storage Blob Data Reader |
-| 서빙 모델 읽기(Task 6) | serving 관리 ID | `models` 컨테이너의 Storage Blob Data Reader |
+| 서빙 모델 읽기(05) | serving 관리 ID | `models` 컨테이너의 Storage Blob Data Reader |
 
 * head와 submitter Pod에는 service account 토큰과 Workload Identity를 부여하지 않는다. head는 driver만 실행하고 Blob 작업은 GPU worker의 Ray task가 수행한다.
 * serving 관리 ID는 `models`만 읽는다. adapter와 평가 기록이 있는 `artifacts`에는 접근하지 않는다.
@@ -72,7 +72,7 @@ description: 학습 adapter를 고정 base 모델에 병합하고 viggo test spl
 
 1. 추론 이미지를 빌드해 ACR에 push하고 digest를 확인한다.
 2. `submit.sh`가 입력을 검증하고 RayJob을 `suspend: true`로 생성한다.
-3. Kueue가 `training` 큐 quota를 확인한 뒤 작업을 시작한다. 학습과 같은 GPU quota를 사용한다.
+3. Kueue가 `training` 큐 quota를 확인한 뒤 작업을 시작한다. 학습과 큐를 공유하지만 평가·export는 `trainMaxCount`와 무관하게 GPU 1개만 요청한다.
 4. head의 `export_model.py`가 GPU 노드 합류를 기다린 뒤 GPU worker에서 Ray task 1개(`num_gpus=1`, 재시도 없음)를 실행한다.
    1. `artifacts/evaluation/<export-id>/` 또는 `models/serving/<export-id>/`에 manifest가 있으면 즉시 실패한다.
    2. `artifacts/training/<run-id>/`를 내려받아 SHA-256을 대조하고 학습 manifest 형식(평가·서빙 prefix가 null인 학습 결과)을 확인한다.
@@ -112,7 +112,7 @@ echo "$INFERENCE_IMAGE"
 * 이미지에는 `samples/common/`, `samples/evaluation/`, `samples/serving/`만 포함한다. 학습 코드는 포함하지 않는다.
 * 실행 사용자는 65532다. `HOME=/tmp/ai-platform`으로 지정해 vLLM·Triton 캐시가 컨테이너 파일 시스템이 아닌 Pod의 emptyDir에 생성되도록 한다.
 * vLLM은 Ray task 안에서 실행되므로 `VLLM_WORKER_MULTIPROC_METHOD=spawn`을 설정한다. vLLM 사용 통계 전송(`VLLM_NO_USAGE_STATS`, `VLLM_DO_NOT_TRACK`)은 끈다.
-* 같은 이미지를 Task 6 서빙에서 사용한다. 평가에 쓴 이미지 digest는 `metrics.json`의 `exportImage`에 기록된다.
+* 같은 이미지를 [05. 서빙](05-serving.md)에서 사용한다. 평가에 쓴 이미지 digest는 `metrics.json`의 `exportImage`에 기록된다.
 
 ## 평가·export 제출
 
@@ -247,6 +247,8 @@ models/serving/<export-id>/
 * 학습 코드 공통화: `required_env`, `container_client`, GPU 노드 대기를 [runtime.py](../../samples/common/runtime.py)로 이동. 학습 테스트 전체 통과
 
 ### Azure live 검증 결과
+
+아래는 마지막의 관리형 확장 전환 후 기록을 제외하고 Helm 구성에서 얻은 결과다.
 
 * 환경: [검증 프로필](09-validation.md#검증-프로필), Spot `Standard_NC24ads_A100_v4`(A100 80GB 1개). 전체 기록은 [09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록)에 있다.
 * 첫 export 실패와 수정

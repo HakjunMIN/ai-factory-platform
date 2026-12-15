@@ -5,7 +5,7 @@ description: 선택한 export revision을 Ray Serve LLM RayService로 적재하�
 
 ## 적용 범위
 
-* 대상: 서빙 revision을 배포·확인·롤백하는 모델 개발자, Gateway와 인증서를 관리하는 플랫폼 관리자, Task 7 APIM 연동 담당자
+* 대상: 서빙 revision을 배포·확인·롤백하는 모델 개발자, Gateway와 인증서를 관리하는 플랫폼 관리자, [06. APIM 연동](06-model-api.md) 담당자
 * 범위
   * 서빙 workload: [rayservice.yaml.tmpl](../../samples/serving/rayservice.yaml.tmpl), [deploy.sh](../../samples/serving/deploy.sh),
     [deploy_values.py](../../samples/serving/deploy_values.py), [prepare_model.py](../../samples/serving/prepare_model.py)
@@ -17,7 +17,7 @@ description: 선택한 export revision을 Ray Serve LLM RayService로 적재하�
     * [network.bicep](../../infra/modules/network.bicep): 사설 서빙 IP의 NSG 규칙
     * [rbac.yaml](../../platform/policies/rbac.yaml): 모델 개발자의 `model-serving` ResourceQuota 조회
     * [workload-service-accounts.yaml](../../platform/policies/workload-service-accounts.yaml): `gateway-tls` Workload Identity 사용 label
-* 현재 상태: 단위 테스트, 렌더링, Bicep 컴파일, Checkov까지 검증했다. 검증 프로필 Azure 배포에서 인증서 등록, Gateway 구성, 추론 이미지 build·push, Spot A100 GPU 서빙, APIM 경유 호출까지 실행했다(아래 [Azure live 검증 결과](#azure-live-검증-결과)). revision 변경은 실행하지 않았다.
+* 현재 상태: 단위 테스트, 렌더링, Bicep 컴파일, Checkov까지 검증했다. 검증 프로필 Azure 배포에서 인증서 등록, Gateway 구성, 추론 이미지 build·push, Spot A100 GPU 서빙, APIM 경유 호출까지 실행했다. 관리형 확장 전환 후 revision 변경도 확인했다. 전환 중 진행 중인 요청이 끊기지 않는지는 검증하지 않았다([Azure live 검증 결과](#azure-live-검증-결과)).
 * 선행 조건
   * [04. 평가와 서빙 모델 export](04-evaluation-and-export.md) 완료: `models/serving/<export-id>/` manifest 게시, 추론 이미지 digest 확인
   * [02. 플랫폼 부트스트랩](02-platform-bootstrap.md) 완료
@@ -42,7 +42,7 @@ description: 선택한 export revision을 Ray Serve LLM RayService로 적재하�
 | 이미지 | 예제 이미지 | ACR digest 고정 추론 이미지(04와 동일) | 평가한 런타임과 같은 이미지로 서빙 |
 | 노출 | port-forward | AKS 관리형 Gateway API(App Routing Istio), internal load balancer 고정 IP, Key Vault 인증서 | APIM이 사설 HTTPS로 호출 |
 | 갱신 | 해당 내용 없음 | `NewCluster` upgrade, revision label, 적용 전 GPU 여유 확인 | 새 revision이 준비될 때까지 이전 revision이 응답 |
-| 상태 확인 | `kubectl get rayservice -w`의 `Running` | `scripts.status --serving`(Ready 조건, 앱 상태, worker Ready, 단일 revision) | 실제 적재 revision을 운영 검증과 Task 8 게시에 사용 |
+| 상태 확인 | `kubectl get rayservice -w`의 `Running` | `scripts.status --serving`(Ready 조건, 앱 상태, worker Ready, 단일 revision) | 실제 적재 revision을 운영 검증과 [07. 모델 공개](07-developer-portal.md)에 사용 |
 | Storage 인증 | serving Pod의 Workload Identity | GPU worker Pod의 `prepare-model` 컨테이너에만 token 주입 | Blob 접근을 모델 다운로드로 한정 |
 
 ## 권한
@@ -157,17 +157,19 @@ kubectl --context "$AKS_NAME" -n model-serving get httproute qwen-finetuned \
 * App Routing 운영자가 `kv-gw-cert-serving-https` SecretProviderClass와 TLS Secret을 `platform-gateway`에 만든다.
 * HTTPRoute `Accepted=True`여야 한다. RayService 배포 전에는 serve service가 없어 `ResolvedRefs=False`(`BackendNotFound`)가 정상이다.
 * 인증서 체인 확인은 관리자가 Gateway service로 port-forward해 수행한다. 관리 호스트에서 `privateServingIp`로 직접 호출하면 NSG가 차단한다.
+  * 사설 CA는 신뢰할 CA 인증서 묶음 `serving-ca-chain.pem`을 준비한다. [사전 점검](09-validation.md#사전-점검)에 쓰는 서버 인증서와 중간 인증서 체인 `serving-chain.pem`과 구분한다. 시스템이 신뢰하는 공용 CA는 아래 `--cacert serving-ca-chain.pem`을 생략한다.
 
   ```bash
   GATEWAY_SERVICE=$(kubectl --context "$AKS_NAME" -n platform-gateway get service \
     -l gateway.networking.k8s.io/gateway-name=serving -o name)
   kubectl --context "$AKS_NAME" -n platform-gateway port-forward "$GATEWAY_SERVICE" 8443:443
-  # 다른 터미널
+  # 다른 터미널에서 저장소 루트를 기준으로 실행
+  HOST=$(.venv/bin/python -c 'import json; print(json.load(open("outputs/deployment.json"))["privateServingHostname"]["value"])')
   curl --resolve "$HOST:8443:127.0.0.1" --cacert serving-ca-chain.pem "https://$HOST:8443/v1/models"
   ```
 
 * `-k`로 인증서 검증을 끄지 않는다. 검증 실패는 인증서 SAN 또는 체인 문제다.
-* APIM 서브넷에서의 실제 호출은 Task 7에서 확인한다.
+* APIM 서브넷에서의 실제 호출은 [06. 공통 모델 API](06-model-api.md) 구성과 [07. 모델 공개](07-developer-portal.md) 후 [09. 학습-서빙 종단](09-validation.md#학습-서빙-종단)에서 확인한다.
 
 ## 모델 개발자: 서빙 배포
 
@@ -243,7 +245,7 @@ AKS_NAME=<AKS 이름>
 
 * 출력 형식
   * text: `model-serving/qwen-finetuned: ready (model qwen-finetuned, revision <export-id>)`
-  * json: `{"ready": true, "backendModel": "qwen-finetuned", "artifactRevision": "<export-id>"}`(Task 8 게시 입력)
+  * json: `{"ready": true, "backendModel": "qwen-finetuned", "artifactRevision": "<export-id>"}`([07. 모델 공개](07-developer-portal.md) 입력)
   * 진행·차단 사유는 표준 오류에 `note: ...`로 출력한다.
 * exit code: 0 조회 성공, 2 조회 오류(RayService 없음 포함), 3 `--expect-revision`의 revision이 ready가 아님
 * `ready` 판정 조건(모두 만족)
@@ -372,6 +374,8 @@ kubectl --context "$AKS_NAME" -n model-serving port-forward svc/qwen-finetuned-h
   * `prepare-model`이 한 번 실패한 뒤 재시도에서 성공해도 이전 종료 기록(`lastState`) 때문에 실패로 판정했다. 현재 상태만 보도록 고치고 재시도 성공·반복 실패 테스트를 추가했다.
 
 ### Azure live 검증 결과
+
+아래는 마지막의 관리형 확장 전환 후 기록을 제외하고 Helm 구성에서 얻은 결과다.
 
 * 환경: [09. 검증 프로필](09-validation.md#검증-프로필). 전체 기록은 [09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록)에 있다.
 * App Routing Istio Gateway

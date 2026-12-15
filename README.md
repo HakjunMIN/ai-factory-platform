@@ -26,19 +26,21 @@ KubeRay와 Kueue는 AKS 관리형 확장(`microsoft.kuberay`, `microsoft.kueue`,
 | 데이터 준비, 분산 LoRA 학습 | Spot A100 2노드 학습 성공 | [03. 분산 LoRA 학습](docs/guides/03-training.md) |
 | 평가, 병합, 서빙 모델 export | Spot A100 평가·export 성공 | [04. 평가와 서빙 모델 export](docs/guides/04-evaluation-and-export.md) |
 | 사설 HTTPS 모델 서빙(RayService, Gateway) | Spot A100 서빙, revision 일치 확인 | [05. 사설 HTTPS 모델 서빙](docs/guides/05-serving.md) |
-| 공통 모델 API(APIM, Entra, Foundry·AKS 라우팅) | 정책 적용, 게이트웨이 live 검증 | [06. 공통 모델 API](docs/guides/06-model-api.md) |
+| 공통 모델 API(APIM, Entra, Foundry·AKS 라우팅) | 정책 적용, 관리형 확장 전환 후 게이트웨이 11건 중 8건 통과·3건 미실행 | [06. 공통 모델 API](docs/guides/06-model-api.md) |
 | 모델 공개, 개발자 포털(Entra 로그인, 테스트 콘솔) | 모델 공개, 포털 가입·구독·콘솔 호출 확인 | [07. 개발자 포털과 모델 공개](docs/guides/07-developer-portal.md) |
 | 에이전트 클라이언트 SDK 샘플(`samples/client`) | live 호출, 지연 측정 | [08. 에이전트 클라이언트](docs/guides/08-agent-client.md) |
-| 정적 검증, 사전 점검, live 검증, 지연 측정 | 실행 완료, 기록은 09 | [09. 검증](docs/guides/09-validation.md) |
+| 정적 검증, 사전 점검, live 검증, 지연 측정 | 검증 프로필 실행 결과와 미실행 항목은 09에 기록 | [09. 검증](docs/guides/09-validation.md) |
 | 관측, 기본 알림, 제한된 정리 | PromQL·KQL·알림 확인 | [10. 운영과 정리](docs/guides/10-operations-and-cleanup.md) |
 
 ## 빠른 시작
 
 각 단계의 권한, 비용, 전제조건은 연결된 가이드를 따른다. Azure 배포, 이미지 빌드, GPU 실행은 별도 승인 후 수행한다.
+1단계 전에 `RESOURCE_GROUP`에 대상 리소스 그룹 이름을 설정하고 `PARAMS=infra/parameters/example.bicepparam`(기본, GPU·Foundry 모델 미배포) 또는 `PARAMS=infra/parameters/validation-spot.bicepparam`([검증 프로필](docs/guides/09-validation.md#검증-프로필))을 선택한다.
+GPU·Foundry 모델을 사용하는 단계에는 해당 리소스가 필요하다. 배포 전후에 같은 매개변수 파일과 환경 변수 값을 사용한다.
 
 | 순서 | 담당 | 작업 | 주요 명령 | 가이드 |
 |------|------|------|------|------|
-| 1 | 관리자 | 도구, 권한, Entra 그룹, 인증서 준비 | `scripts/preflight.sh --resource-group <rg>` | [01](docs/guides/01-prerequisites.md), [09](docs/guides/09-validation.md#사전-점검) |
+| 1 | 관리자 | 도구, 권한, Entra 그룹, 인증서 준비 | `scripts/preflight.sh --resource-group "$RESOURCE_GROUP" --params "$PARAMS" --certificate serving-chain.pem` | [01](docs/guides/01-prerequisites.md), [09](docs/guides/09-validation.md#사전-점검) |
 | 2 | 관리자 | Bicep 배포, outputs 저장, 클러스터 구성 | `az deployment group create ...`, `scripts/bootstrap.sh outputs/deployment.json` | [02](docs/guides/02-platform-bootstrap.md) |
 | 3 | 모델 개발자 | 데이터 게시, LoRA 학습 제출 | `python -m samples.training.prepare_data`, `samples/training/submit.sh` | [03](docs/guides/03-training.md) |
 | 4 | 모델 개발자 | 평가, 병합, 서빙 모델 export | `samples/evaluation/submit.sh` | [04](docs/guides/04-evaluation-and-export.md) |
@@ -46,12 +48,12 @@ KubeRay와 Kueue는 AKS 관리형 확장(`microsoft.kuberay`, `microsoft.kueue`,
 | 6 | 관리자 | 모델 API 정책 적용 | `python -m scripts.model_api --context outputs/deployment.json` | [06](docs/guides/06-model-api.md) |
 | 7 | 모델 개발자, 관리자 | 모델 공개, 개발자 포털 게시 | `python -m scripts.publish_model --context outputs/deployment.json --alias <별칭>` | [07](docs/guides/07-developer-portal.md) |
 | 8 | 에이전트 개발자 | SDK로 모델 호출 | `python -m samples.client.chat --model <별칭> --prompt "<질문>"` | [08](docs/guides/08-agent-client.md) |
-| 9 | 관리자 | 배포 후 점검, live 검증, 지연 측정 | `scripts/preflight.sh --context outputs/deployment.json` | [09](docs/guides/09-validation.md) |
+| 9 | 관리자 | 배포 후 점검, live 검증, 지연 측정 | `scripts/preflight.sh --context outputs/deployment.json --params "$PARAMS" --certificate serving-chain.pem` | [09](docs/guides/09-validation.md) |
 | 10 | 운영 담당자 | 지표·로그 조회, 알림 조정, 정리 | `scripts/cleanup.sh outputs/deployment.json <대상> <이름> --dry-run` | [10](docs/guides/10-operations-and-cleanup.md) |
 
 * 수동 전제조건: Entra 그룹과 앱 등록, 서빙 TLS 인증서, VNet에 연결된 관리 호스트, GPU quota, 포털 콘텐츠 게시
 * 클러스터 명령은 사설 AKS API 서버에 접근할 수 있는 관리 호스트에서 실행한다.
-* 관리 호스트 없이 예산을 제한해 확인하는 검증 프로필(Spot GPU, 운영자 IP 허용)은 [09의 검증 프로필](docs/guides/09-validation.md#검증-프로필)에 있다.
+* 운영자 PC에서 배포하는 [검증 프로필](docs/guides/09-validation.md#검증-프로필)은 Spot GPU와 운영자 IP 허용을 사용한다. [게이트웨이 전체 검사](docs/guides/09-validation.md#게이트웨이)에는 VNet 내 테스트 backend가 별도로 필요하다.
 
 ## 저장소 구성
 

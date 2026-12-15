@@ -121,6 +121,8 @@ az rest --method POST \
 5. 기본 Product(Starter, Unlimited)와 Echo API가 있으면 `model-api`가 포함되지 않았음을 확인한다. 사용하지 않으면 삭제한다.
 
 ```bash
+RG=$(.venv/bin/python -c 'import json; print(json.load(open("outputs/deployment.json"))["resourceGroup"]["value"])')
+APIM_NAME=$(.venv/bin/python -c 'import json; print(json.load(open("outputs/deployment.json"))["apimName"]["value"])')
 az apim product list --resource-group "$RG" --service-name "$APIM_NAME" --query "[].{name:name, state:state}" -o table
 az apim product api list --resource-group "$RG" --service-name "$APIM_NAME" --product-id ai-models --query "[].name" -o tsv
 ```
@@ -197,6 +199,13 @@ az account get-access-token --scope "api://<API 앱 client ID>/.default" --query
 * `gpuEnabled`, `foundryDeploymentName` 조건은 backend 확인 전에 검사하고, 맞지 않으면 종료 코드 2로 끝난다.
 * Foundry 계정 이름은 outputs의 `foundryEndpoint` host 첫 부분에서 읽는다. Bicep이 계정 이름과 하위 도메인을 같게 만든다.
 
+### 카탈로그 준비
+
+1. Foundry를 공개하려면 `outputs/deployment.json`의 `foundryDeploymentName.value`를 확인한다. 값이 없거나 `null`이면 먼저 [02. 배포](02-platform-bootstrap.md#배포)에서 `deployFoundryModel=true`로 모델을 배포하고 outputs를 갱신한다.
+2. [models.json](../../config/models.json)에서 `foundry-chat`의 `backendModel`을 `configure-foundry-deployment`에서 위 배포 이름으로 바꾼다. `alias`는 그대로 두고 `published`는 공개 명령이 변경하게 한다.
+
+별도 카탈로그를 사용하면 서빙 배포(`deploy.sh`), 정책 적용(`scripts.model_api`), 공개(`scripts.publish_model`), 정리(`cleanup.sh`)에 모두 같은 `--models <경로>`를 전달한다.
+
 ### 실행
 
 ```bash
@@ -207,7 +216,7 @@ az account get-access-token --scope "api://<API 앱 client ID>/.default" --query
 .venv/bin/python -m scripts.publish_model --context outputs/deployment.json --alias foundry-chat
 ```
 
-* 처리 순서: 카탈로그·설정 검사 → backend 상태 확인 → 정책 렌더링 → 정책 적용 → 카탈로그 저장
+* 처리 순서: 카탈로그·설정 및 공개 후보 검사 → 정책 렌더링 → backend 상태 확인 → 임시 카탈로그 작성·검증 → 정책 적용 → 카탈로그 교체
   * 상태 확인 전에는 `published: true`를 저장하지 않는다. 정책 적용이 실패하면 카탈로그도 바뀌지 않는다.
   * 저장은 같은 디렉터리의 임시 파일을 검증한 뒤 교체한다. 저장 시 `models.json`이 들여쓰기 2칸 형식으로 다시 쓰인다(내용 변경 없음).
 * 성공 출력: `published <별칭> on <APIM 이름>; published aliases: <게시 별칭 목록>`
@@ -245,7 +254,7 @@ az account get-access-token --scope "api://<API 앱 client ID>/.default" --query
    export MODEL_API_PRODUCT_PUBLISHED=true
    ```
 
-   * 재배포 명령은 [01. 사전 준비](01-prerequisites.md)와 같다. 재배포 후 06의 정책 적용(`scripts.model_api`)을 다시 실행한다.
+   * 재배포 명령은 [02. 배포](02-platform-bootstrap.md#배포)와 같다. 재배포 후 06의 정책 적용(`scripts.model_api`)을 다시 실행한다.
    * 포털 화면에서 Product를 공개했다면 이 값도 `true`로 맞춘다. 맞추지 않으면 다음 재배포 때 비공개로 돌아간다.
 3. 포털 콘텐츠 구성: 아래 메뉴 구성을 적용한다.
 4. 포털 게시: 설정과 콘텐츠를 반영한다.

@@ -39,9 +39,19 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
   * `privatelink.cognitiveservices.azure.com`
   * `privatelink.services.ai.azure.com`
   * `privateServingHostname`의 상위 도메인 영역
+  * 기본 배포에서 AKS가 노드 리소스 그룹에 만드는 API 서버용 Private DNS 영역(`privateDNSZone: system`)
 * 같은 이름의 Private DNS 영역이 이미 해당 VNet에 연결되어 있으면 연결이 충돌한다. 기존 중앙 DNS 영역 사용 여부를 배포 전에 결정한다.
-* 관리 호스트 없이 수행하는 단기 검증은 [검증 프로필](09-validation.md#검증-프로필)을 쓴다.
+* 운영자 PC에서 단기 검증하려면 [검증 프로필](09-validation.md#검증-프로필)을 쓴다. [게이트웨이 전체 검사](09-validation.md#게이트웨이)에는 VNet 내 테스트 backend가 따로 필요하다.
   AKS API와 ACR은 IP 규칙으로, Storage와 Key Vault는 네트워크 보안 경계로 `operatorIpRanges`의 공용 IPv4에만 열고, Foundry와 서빙 Gateway는 사설 전용으로 유지한다.
+
+기본 배포 후 부트스트랩 전에 배포 outputs의 `resourceGroup.value`, `aksName.value`를 각각 `RESOURCE_GROUP`, `AKS_NAME`으로 설정하고 다음 값을 조회한다. 공용 API 서버를 쓰는 검증 프로필은 이 단계를 생략한다.
+
+```bash
+az aks show -g "$RESOURCE_GROUP" -n "$AKS_NAME" --query '{host:privateFqdn,nodeRG:nodeResourceGroup}' -o table
+```
+
+다른 VNet에서 접속한다면 `nodeRG`에서 `host`와 일치하는 DNS 영역을 찾아 관리 VNet에 연결하거나 해당 영역을 해석할 수 있는 DNS로 조건부 전달한다. 피어링만으로는 충분하지 않다.
+관리 호스트에서 `nslookup <host>`가 사설 주소를 반환하고 `nc -vz <host> 443`이 성공하는지 확인한다. [사설 AKS 연결](https://learn.microsoft.com/azure/aks/private-cluster-connect)
 
 ## 권한과 Entra 준비
 
@@ -52,20 +62,26 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
 | 데이터 업로드 주체 | `datasets` 컨테이너의 Storage Blob Data Contributor | Shared Key 비활성, Entra 인증만 허용 |
 | 이미지 push 주체 | ACR의 AcrPush | 학습·서빙 이미지 push. AKS kubelet은 AcrPull만 보유 |
 | 학습 결과 확인자(선택) | `artifacts` 컨테이너의 Storage Blob Data Reader | 학습 manifest와 adapter 확인. 모델 개발자 그룹에는 기본 할당하지 않음 |
-| AKS 관리자 | Entra 보안 그룹 object ID | AKS cluster-admin 그룹. 부트스트랩 실행자는 이 그룹 구성원이어야 함 |
+| AKS 관리자 | Entra 보안 그룹 object ID | AKS cluster-admin 그룹. 부트스트랩 실행자는 이 그룹 구성원이어야 하며 AKS 범위에서 두 확장을 읽을 Azure 권한도 필요(`Microsoft.KubernetesConfiguration/extensions/read`, 예: Reader) |
 | 모델 개발자 | Entra 보안 그룹 object ID | AKS Cluster User Role과 namespace Role로 RayJob·RayService 작업만 허용 |
-| API 앱 등록자 | Entra 앱 등록 권한 | Task 7의 APIM API·클라이언트 앱 등록 |
+| API 앱 등록자 | Entra 앱 등록 권한 | [06](06-model-api.md)의 APIM API·클라이언트 앱 등록 |
 
 * 구독에 다음 리소스 공급자가 등록되어 있어야 한다: `Microsoft.ApiManagement`, `Microsoft.CognitiveServices`, `Microsoft.ContainerRegistry`,
   `Microsoft.ContainerService`, `Microsoft.Insights`, `Microsoft.KeyVault`, `Microsoft.ManagedIdentity`, `Microsoft.Network`,
-  `Microsoft.KubernetesConfiguration`, `Microsoft.OperationalInsights`, `Microsoft.Storage`
+  `Microsoft.KubernetesConfiguration`, `Microsoft.OperationalInsights`, `Microsoft.Storage`, `Microsoft.Monitor`, `Microsoft.AlertsManagement`, `Microsoft.EventGrid`
 * `Microsoft.KubernetesConfiguration`은 KubeRay·Kueue AKS 확장 설치에 필요하다. 확장은 Kubernetes 1.34 이상에서만 설치된다([02](02-platform-bootstrap.md#kuberaykueue-관리형-확장)).
-* 확인 명령: `az provider show --namespace Microsoft.ContainerService --query registrationState -o tsv`
+* 모니터링·알림용 다음 세 공급자는 `preflight.sh`의 `providers` 검사에 포함되지 않는다. 배포 전에 각각 `Registered`인지 별도로 확인한다.
+
+  ```bash
+  for provider in Microsoft.Monitor Microsoft.AlertsManagement Microsoft.EventGrid; do
+    az provider show --namespace "$provider" --query '{name:namespace,state:registrationState}' -o table
+  done
+  ```
 
 ## 리전과 용량 확인
 
 * APIM Standard v2는 일부 리전에서만 제공된다. [v2 티어 리전 가용성](https://learn.microsoft.com/azure/api-management/api-management-region-availability)을 확인한다.
-* 공식 KubeRay 학습 예제는 A100 GPU 4개를 요구한다. 학습 풀은 노드당 GPU 1개 기준 4노드, 서빙 풀은 최소 1노드가 필요하다.
+* `example.bicepparam`은 `enableGpu=false`로 GPU 풀을 만들지 않는다. 정규 가격 GPU를 켜면 노드당 GPU 1개 기준 학습 최대 4노드, 서빙 최소 1노드다. [Spot 검증 프로필](09-validation.md#검증-프로필)은 학습 최대 2노드, 서빙 최소 0노드다.
 * NC A100 v4 크기(`Standard_NC24ads_A100_v4`: vCPU 24, A100 80GB 1개)는 존재하지만,
   Microsoft는 신규 용량을 NCads_H100_v5 시리즈에만 증설한다고 공지한다. GPU SKU는 배포 입력으로 두고 리전별 가용성과 quota를 확인한다.
 * GPU SKU 제한 확인:
@@ -111,7 +127,7 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
 * 서빙 TLS 인증서 조건
   * SAN에 `privateServingHostname`을 포함한다.
   * 사설 Key Vault에 인증서로 등록한다. 등록은 관리 호스트에서 수행한다.
-  * APIM이 신뢰하는 CA가 발급해야 한다. 조직 사설 CA를 쓰면 Task 7에서 backend CA 신뢰 설정을 추가한다.
+  * APIM이 신뢰하는 CA가 발급해야 한다. 조직 사설 CA를 쓰면 [06](06-model-api.md)에서 backend CA 신뢰 설정을 추가한다.
   * 인증서 검증을 끄는 구성은 허용하지 않는다.
 * AKS 관리형 Gateway는 버전 없는 Key Vault 인증서 URI와 Gateway 네임스페이스의 서비스 계정을 사용한다.
   등록과 연결 절차는 [05. 관리자: 사설 HTTPS Gateway 구성](05-serving.md#관리자-사설-https-gateway-구성)에 있다.
@@ -147,10 +163,10 @@ export AZURE_LOCATION=<리전> PRIVATE_SERVING_HOSTNAME=<호스트 이름> APIM_
 export AKS_ADMIN_GROUP_OBJECT_ID=<그룹 object ID> MODEL_DEVELOPER_GROUP_OBJECT_ID=<그룹 object ID>
 az bicep build --file infra/main.bicep --stdout > /dev/null
 az bicep build-params --file infra/parameters/example.bicepparam --stdout > /dev/null
-.venv/bin/python -m pytest tests -q
+.venv/bin/python -m pytest tests --ignore=tests/live -q
 ```
 
-* 예상 결과: 두 build 명령 exit 0, pytest 전체 통과
+* 예상 결과: 두 build 명령 exit 0, 정적 테스트 통과. [live 검증](09-validation.md)은 실행하지 않는다.
 
 ## IaC 보안 검사
 

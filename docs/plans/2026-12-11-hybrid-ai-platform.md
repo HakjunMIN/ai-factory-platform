@@ -7,6 +7,10 @@ ms.topic: how-to
 
 ## 구현 목표
 
+> [!NOTE]
+> 2026-12-11 설계에 따른 초기 구현 계획이다. Helm 차트 버전과 `platform/operators` 경로는 이전 구성(`oss-oriented-v1`) 기준이다.
+> 2026-12-12부터 `main`은 Bicep으로 AKS 관리형 확장을 설치한다. 현재 상태는 [README](../../README.md), 설치 절차는 [02. 플랫폼 부트스트랩](../guides/02-platform-bootstrap.md)을 참조한다.
+
 승인된 설계를 기준으로 단계별로 구현한다. 각 단계의 검증을 완료한 뒤 다음 단계로 진행한다.
 
 **Goal:** APIM과 기존 개발자 포털에서 Foundry 및 AKS 모델을 사용하고, AKS에서 학습한 모델을 같은 API로 서빙하는 재현 가능한 저장소를 구성한다.

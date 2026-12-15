@@ -45,7 +45,7 @@ description: 사설 AKS 클러스터, 학습·서빙 노드 풀 분리, KubeRay�
 | `servepool` | User | Ubuntu | `Standard_NC24ads_A100_v4` | `serveMinCount`(1)~`serveMaxCount`(2) | `workload=serving` | `workload=serving:NoSchedule` | 서빙 RayService |
 
 * GPU 풀은 `enableGpu=true`일 때만 생성한다. 기본값은 `false`다.
-* 학습 풀은 최소 0노드다. 학습 작업이 없으면 GPU 비용이 발생하지 않는다. 서빙 풀은 기본값으로 상시 1노드를 유지한다.
+* 학습 풀은 유휴 시 0노드까지 축소된다. 작업이 끝나도 노드가 해제될 때까지 비용이 발생할 수 있다. 서빙 풀은 정규 가격 구성에서 최소 1노드, 검증 프로필에서 최소 0노드다.
 * `gpuPriority=Spot`([검증 프로필](09-validation.md#검증-프로필))이면 학습·서빙 풀을 Spot VM으로 만든다.
   * 축출 정책 `Delete`, 최대 가격 `-1`(정규 가격 이하에서 축출하지 않음). 정규 가격으로 대체하는 풀은 만들지 않는다.
   * AKS가 Spot 노드에 `kubernetes.azure.com/scalesetpriority=spot:NoSchedule` taint를 자동으로 붙인다.
@@ -110,7 +110,8 @@ description: 사설 AKS 클러스터, 학습·서빙 노드 풀 분리, KubeRay�
 | AKS 관리자 | `AKS_ADMIN_GROUP_OBJECT_ID` | Azure Kubernetes Service Cluster User Role, AKS 관리자 그룹 지정 | cluster-admin |
 | 모델 개발자 | `MODEL_DEVELOPER_GROUP_OBJECT_ID` | Azure Kubernetes Service Cluster User Role | namespace Role `model-developer` |
 
-* Cluster User Role은 kubeconfig 발급만 허용한다. 클러스터 내부 권한은 Kubernetes RBAC로 정한다.
+* [Cluster User Role](https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/containers#azure-kubernetes-service-cluster-user-role)은 kubeconfig 발급에 쓰며 관리형 확장 조회 권한은 포함하지 않는다. 클러스터 내부 권한은 Kubernetes RBAC로 정한다.
+* 배포자와 부트스트랩 실행자가 다르면 실행자가 AKS 범위에서 두 확장을 읽을 수 있는지 확인한다. 필요한 경우 Reader 등 `Microsoft.KubernetesConfiguration/extensions/read`를 포함한 역할을 별도로 부여한다.
 * 모델 개발자에게 Azure RBAC Writer 역할을 주지 않는다. Writer는 Pod와 Job 생성을 허용해 Kueue 큐를 우회할 수 있다.
 * Kubernetes RoleBinding은 Entra 그룹 object ID를 `Group` subject로 직접 지정한다.
 
@@ -153,7 +154,9 @@ description: 사설 AKS 클러스터, 학습·서빙 노드 풀 분리, KubeRay�
 GPU 상한의 기준은 배포 outputs의 `trainMaxCount`, `serveMaxCount`(노드 풀 최대 노드 수)다.
 부트스트랩이 이 값으로 namespace quota와 Kueue quota를 렌더링해 적용한다. 최대 노드 수를 바꾸면 재배포 후 부트스트랩을 다시 실행한다.
 
-| 위치 | 렌더링 값 | 기본 배포(4, 2) | 검증 프로필(2, 2) |
+아래 값은 quota 상한이지 실행 중인 노드 수가 아니다. 기본 예제는 `enableGpu=false`로 GPU 풀을 생성하지 않는다.
+
+| 위치 | 렌더링 값 | 기본 상한(4, 2) | 검증 프로필(2, 2) |
 |------|------|------|------|
 | [quotas.yaml](../../platform/policies/quotas.yaml) `requests.nvidia.com/gpu` | 학습 `trainMaxCount`, 서빙 `serveMaxCount` | 학습 4, 서빙 2 | 학습 2, 서빙 2 |
 | [cluster-queues.yaml](../../platform/queues/cluster-queues.yaml) `training-gpu` | GPU `trainMaxCount`, CPU 20×`trainMaxCount`, 메모리 180Gi×`trainMaxCount` | GPU 4, CPU 80, 메모리 720Gi | GPU 2, CPU 40, 메모리 360Gi |
@@ -177,14 +180,14 @@ GPU 상한의 기준은 배포 outputs의 `trainMaxCount`, `serveMaxCount`(노�
 * `training-cpu` quota: CPU 8, 메모리 32Gi, GPU 0
 * Cohort가 없어 서빙 GPU를 학습 큐가 빌리지 않는다.
 * Kueue는 queue label이 있는 작업만 관리한다. 관리형 구성의 `manageJobsWithoutQueueName`은 기본값 `false`다.
-  * 관리형 구성은 RayJob, RayCluster, RayService, Job, Pod, Deployment, StatefulSet 등 모든 통합을 켠다. queue label이 없는 서빙 RayService와 Pod는 Kueue가 관리하지 않는다.
+  * [관리형 Kueue](https://learn.microsoft.com/azure/aks/managed-kueue-extension-overview)는 RayJob, RayCluster, RayService 등을 포함한 지원 통합을 켠다. queue label이 없는 서빙 RayService와 Pod는 Kueue가 관리하지 않는다.
   * `model-training`에서 queue label이 없는 RayJob은 admission 정책이 거부한다.
 * 확장의 `aks-cpu` flavor와 우선순위 클래스는 이 큐에서 쓰지 않는다.
 * Kueue 승인은 quota 예약이다. GPU 노드 확보나 Azure vCPU quota를 보장하지 않는다.
 
 ### RayJob 작성 규칙
 
-Task 4 학습 샘플은 다음 규칙을 따른다. 직접 작성하는 RayJob도 같은 규칙을 지켜야 정책을 통과한다.
+[03. 학습 샘플](03-training.md)은 다음 규칙을 따른다. 직접 작성하는 RayJob도 같은 규칙을 지켜야 정책을 통과한다.
 
 * label `kueue.x-k8s.io/queue-name: training`
 * `shutdownAfterJobFinishes: true`, `clusterSelector` 사용 금지
@@ -202,16 +205,21 @@ Task 4 학습 샘플은 다음 규칙을 따른다. 직접 작성하는 RayJob�
 > [!IMPORTANT]
 > 배포는 비용이 발생한다. 승인 후 수행한다. `enableGpu=true`는 GPU quota와 비용 승인을 별도로 확인한 뒤 설정한다.
 
+배포 전에 아래 두 설정 중 하나를 선택한다. [09. 사전 점검](09-validation.md#사전-점검)에서 사용한 `PARAMS`와 환경 변수 값을 유지한다.
+
+* 기본: `PARAMS=infra/parameters/example.bicepparam`
+* Spot: `PARAMS=infra/parameters/validation-spot.bicepparam` 및 [검증 프로필의 추가 환경 변수](09-validation.md#검증-프로필)
+
 ```bash
-export AZURE_LOCATION=<리전> PRIVATE_SERVING_HOSTNAME=<호스트 이름> APIM_PUBLISHER_EMAIL=<이메일>
-export AKS_ADMIN_GROUP_OBJECT_ID=<AKS 관리자 그룹 object ID>
-export MODEL_DEVELOPER_GROUP_OBJECT_ID=<모델 개발자 그룹 object ID>
-export RESOURCE_GROUP=<리소스 그룹> DEPLOYMENT=ai-platform
+export AZURE_LOCATION='<리전>' PRIVATE_SERVING_HOSTNAME='<호스트 이름>' APIM_PUBLISHER_EMAIL='<이메일>'
+export AKS_ADMIN_GROUP_OBJECT_ID='<AKS 관리자 그룹 object ID>'
+export MODEL_DEVELOPER_GROUP_OBJECT_ID='<모델 개발자 그룹 object ID>'
+export RESOURCE_GROUP='<리소스 그룹>' DEPLOYMENT=ai-platform
 
 az deployment group what-if --resource-group "$RESOURCE_GROUP" --name "$DEPLOYMENT" \
-  --parameters infra/parameters/example.bicepparam
+  --parameters "$PARAMS"
 az deployment group create --resource-group "$RESOURCE_GROUP" --name "$DEPLOYMENT" \
-  --parameters infra/parameters/example.bicepparam
+  --parameters "$PARAMS"
 
 mkdir -p outputs
 az deployment group show --resource-group "$RESOURCE_GROUP" --name "$DEPLOYMENT" \
@@ -230,7 +238,7 @@ az deployment group show --resource-group "$RESOURCE_GROUP" --name "$DEPLOYMENT"
 
 * VNet에 연결된 관리 호스트에서 실행한다. API 서버는 사설 주소만 갖는다.
   * [검증 프로필](09-validation.md#검증-프로필)은 `operatorIpRanges`에 포함된 운영자 PC에서 실행한다. API 서버는 공용 주소를 갖고 이 범위만 허용한다.
-* 실행자는 AKS 관리자 그룹 구성원이고 `az login`을 완료한 상태다.
+* 실행자는 AKS 관리자 그룹 구성원이고 `az login`을 완료한 상태다. `az k8s-extension show`에 필요한 [확장 조회 권한](#entra-그룹)과 [관리 호스트의 AKS DNS·443 연결](01-prerequisites.md#관리-호스트와-네트워크-연결)을 확인한다.
 * 필요 도구: Azure CLI(`k8s-extension` 1.9.3 이상), kubectl, kubelogin, 프로젝트 `.venv`. Helm은 필요 없다.
 * KubeRay·Kueue는 Bicep 배포에서 확장으로 설치된다. 부트스트랩은 설치하지 않고 확장 상태만 확인한다. operator 이미지는 `mcr.microsoft.com`에서 받는다.
 
@@ -373,8 +381,8 @@ kubectl --context "$AKS_NAME" get nodes -l workload=serving \
 kubectl --context "$AKS_NAME" get pods -A -o wide | grep -i dcgm
 ```
 
-* 예상 결과: 서빙 노드 1개의 GPU 할당 가능량 1, 서빙 노드의 DCGM exporter Pod 실행
-* 학습 풀은 작업이 없으면 0노드다. 학습 노드 확인은 Task 4 학습 작업 제출 시 수행한다.
+* 정규 가격 GPU 활성화 시 초기 서빙 노드는 1대다. 검증 프로필은 최소 0대라 첫 RayService 배포 전에는 서빙 노드가 없어도 정상이다.
+* GPU 노드가 준비된 뒤 노드당 GPU 할당 가능량 1과 DCGM exporter Pod 실행을 확인한다. 학습 풀은 작업이 없으면 0대까지 축소된다. [03. 학습 작업](03-training.md) 제출 후 학습 노드를 확인한다.
 
 ## 작업 상태 확인
 
@@ -423,8 +431,8 @@ Helm으로 KubeRay·Kueue를 설치한 기존 클러스터를 관리형 확장�
 > [!IMPORTANT]
 > 전환 중에는 Kueue가 없다. 실행 중이거나 대기 중인 RayJob이 없을 때 수행한다. 서빙 RayService는 중단되지 않지만 operator가 없는 동안 변경이 반영되지 않는다.
 
-1. 진행 중 작업 확인: `kubectl get rayjobs,workloads -A`에서 활성 작업이 없어야 한다.
-2. 백업: Kueue 객체(ResourceFlavor, ClusterQueue, LocalQueue, Workload), Ray 객체(RayJob, RayService, RayCluster), CRD 목록, Helm values를 YAML로 저장한다.
+1. `kubectl config get-contexts "$AKS_NAME"`으로 대상 클러스터를 확인한다. `kubectl --context "$AKS_NAME" get rayjobs,workloads -A`에서 활성 작업이 없어야 한다.
+2. 백업: Kueue 객체(ResourceFlavor, ClusterQueue, LocalQueue, Workload), Ray 객체(RayJob, RayService, RayCluster), CRD 목록, Helm values를 YAML로 저장한다. 백업에도 `kubectl --context "$AKS_NAME"`과 `helm --kube-context "$AKS_NAME"`을 사용한다.
 3. Helm 제거
 
    ```bash
@@ -441,7 +449,7 @@ Helm으로 KubeRay·Kueue를 설치한 기존 클러스터를 관리형 확장�
      kubectl --context "$AKS_NAME" patch resourceflavor training-cpu training-gpu --type=merge -p '{"metadata":{"finalizers":null}}'
      ```
 
-4. namespace `kuberay-system`, `kueue-system` 삭제. 확장 설치 시 다시 생성된다.
+4. 다른 워크로드가 없는지 확인한 뒤 `kubectl --context "$AKS_NAME" delete namespace kuberay-system kueue-system`으로 삭제한다. 확장 설치 시 다시 생성된다.
 5. 이전 Kueue 지표 수집 객체 삭제. 확장의 지표 서비스는 인증이 없어 token이 필요 없다.
 
    ```bash
@@ -494,6 +502,8 @@ Helm으로 KubeRay 1.6.1, Kueue 0.17.1을 설치하던 이전 구성 기준이�
   * Cluster autoscaler의 GPU 노드 0 → N 확장
 
 ### Azure live 검증 결과
+
+#### 관리형 확장 전환 전(Helm)
 
 * 환경: [검증 프로필](09-validation.md#검증-프로필). AKS API 서버가 공용 엔드포인트와 IP 허용 목록이므로 사설 API 서버 접속은 확인하지 않았다. 전체 기록은 [09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록)에 있다.
 * `bootstrap.sh`: exit 0, 관리형 Prometheus CRD 확인과 수집 설정 적용 포함. 모든 Pod Running

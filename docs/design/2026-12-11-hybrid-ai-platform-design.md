@@ -8,7 +8,10 @@ ms.topic: concept
 ## 설계 상태
 
 2026-12-11 사용자가 승인한 설계안이다. 승인은 구현 계획 작성의 기준이며 Azure 배포나 비용 발생을 허용하지 않는다.
-구현은 계획에 따라 진행 중이며 Azure 리소스는 아직 배포하지 않았다. 진행 상태는 [README](../../README.md)에서 관리한다.
+설계 승인 당시에는 Azure 배포 전이었다. 이후 검증 프로필로 배포했다. 현재 상태는 [README](../../README.md)와 [검증 기록](../guides/09-validation.md#azure-live-검증-기록)을 참조한다.
+
+> [!NOTE]
+> 이 설계의 Helm 설치 방식은 이전 구성(`oss-oriented-v1`) 기준이다. 2026-12-12부터 `main`은 Bicep으로 AKS 관리형 확장을 설치한다. 실제 배포는 [02. 플랫폼 부트스트랩](../guides/02-platform-bootstrap.md)을 따른다.
 
 * [아키텍처 HTML](../architecture/hybrid-ai-platform.html)
 * [아키텍처 PNG](../architecture/hybrid-ai-platform.png)

@@ -11,7 +11,7 @@ description: 에이전트 개발자가 OpenAI Python SDK와 Entra 토큰으로 �
   * [stream.py](../../samples/client/stream.py): SSE 스트리밍 응답
   * [tool_call.py](../../samples/client/tool_call.py): 도구 호출. 카탈로그에서 tools가 검증된 모델만 대상
   * 공통 설정과 오류 처리: [platform_client.py](../../samples/client/platform_client.py)
-* 현재 상태: 로컬 테스트 backend로 검증했다. Azure의 실제 gateway 호출은 승인 전 수행하지 않는다.
+* 현재 상태: 로컬 테스트 backend와 검증 프로필의 실제 APIM 호출을 확인했다([Azure live 검증 결과](#azure-live-검증-결과)). 추가 live 검증은 승인 후 수행한다.
 * 선행 조건
   * 플랫폼 관리자가 [07. 개발자 포털과 모델 공개](07-developer-portal.md)의 모델 공개, Product 공개, 포털 게시를 완료
   * 호출자에게 `ai-models` Product 구독 승인과 모델별 app role 할당 완료
@@ -197,13 +197,18 @@ client = create_client(read_settings()).with_options(max_retries=0, timeout=300)
   * 구독 키 헤더 제거, 고정 API 키 사용, `https` 검사 제거, correlation ID 미출력, 오류에 구독 키 노출
   * 토큰 오류 미처리, chunk 즉시 출력 제거, tools 확인 생략, 목록 존재만으로 tools 허용, 정의되지 않은 도구 실행
 
-### Azure 배포 후 확인할 항목
+### Azure live 검증 결과
 
-* 두 별칭의 `chat.py`, `stream.py` 실행 결과와 응답의 `x-correlation-id`
+* [09. Azure live 검증 기록](09-validation.md#azure-live-검증-기록): 관리형 확장 전환 전 SDK로 `qwen-finetuned`와 `foundry-chat`에 같은 ViGGO 문장을 보내 답변을 비교했고 스트리밍 응답도 확인했다.
+* 게이트웨이를 경유한 단일 replica 부하 측정은 동시 2로 10건, 동시 12로 96건 모두 성공했다. 해당 조건에서의 기준값이며 SLO가 아니다.
+
+### SDK에서 추가 확인할 항목
+
+* 별칭별 `chat.py`, `stream.py` 응답의 `x-correlation-id`
 * `az login` 사용자 토큰(Azure CLI 사전 승인, `/.default`)에 `scp`=`Models.Invoke`와 app role이 포함되는지
 * AKS 파드 workload identity와 관리 ID 토큰의 `roles` 클레임
 * app role이 없는 모델 호출의 403 `model_forbidden` 출력
-* 실제 gateway에서 스트림 chunk가 버퍼링 없이 도착하는지
+* 두 별칭 각각의 SDK 스트림 chunk 도착 간격. [09. 학습-서빙 종단](09-validation.md#학습-서빙-종단)의 실제 AKS 스트림 검사는 두 별칭의 SDK 검사를 대체하지 않는다.
 
 ## 다음 단계
 
