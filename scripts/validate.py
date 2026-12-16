@@ -97,7 +97,7 @@ def checkov(runner: Runner, which, template: Path | None, workdir: Path) -> Row:
         return "checkov", "NOT RUN", "needs a successful Bicep build"
     executable = which("checkov")
     if not executable:
-        return "checkov", "NOT RUN", "checkov not found (pip install -r requirements-dev.txt)"
+        return "checkov", "NOT RUN", "checkov not found (uv sync)"
     arm = workdir / "arm"
     flattened = runner([sys.executable, "-m", "scripts.flatten_arm", str(template), "--output-dir", str(arm)], cwd=ROOT)
     if flattened.returncode != 0:

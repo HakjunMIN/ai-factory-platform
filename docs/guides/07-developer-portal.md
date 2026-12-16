@@ -121,8 +121,8 @@ az rest --method POST \
 5. 기본 Product(Starter, Unlimited)와 Echo API가 있으면 `model-api`가 포함되지 않았음을 확인한다. 사용하지 않으면 삭제한다.
 
 ```bash
-RG=$(.venv/bin/python -c 'import json; print(json.load(open("outputs/deployment.json"))["resourceGroup"]["value"])')
-APIM_NAME=$(.venv/bin/python -c 'import json; print(json.load(open("outputs/deployment.json"))["apimName"]["value"])')
+RG=$(uv run python -c 'import json; print(json.load(open("outputs/deployment.json"))["resourceGroup"]["value"])')
+APIM_NAME=$(uv run python -c 'import json; print(json.load(open("outputs/deployment.json"))["apimName"]["value"])')
 az apim product list --resource-group "$RG" --service-name "$APIM_NAME" --query "[].{name:name, state:state}" -o table
 az apim product api list --resource-group "$RG" --service-name "$APIM_NAME" --product-id ai-models --query "[].name" -o tsv
 ```
@@ -210,10 +210,10 @@ az account get-access-token --scope "api://<API 앱 client ID>/.default" --query
 
 ```bash
 # AKS 파인튜닝 모델: 05에서 배포한 export id
-.venv/bin/python -m scripts.publish_model --context outputs/deployment.json --alias qwen-finetuned --revision "$EXPORT_ID"
+uv run python -m scripts.publish_model --context outputs/deployment.json --alias qwen-finetuned --revision "$EXPORT_ID"
 
 # Foundry 모델: revision 없음
-.venv/bin/python -m scripts.publish_model --context outputs/deployment.json --alias foundry-chat
+uv run python -m scripts.publish_model --context outputs/deployment.json --alias foundry-chat
 ```
 
 * 처리 순서: 카탈로그·설정 및 공개 후보 검사 → 정책 렌더링 → backend 상태 확인 → 임시 카탈로그 작성·검증 → 정책 적용 → 카탈로그 교체
@@ -237,7 +237,7 @@ az account get-access-token --scope "api://<API 앱 client ID>/.default" --query
 * 공개 해제: `models.json`에서 해당 모델을 `published: false`로 바꾸고 정책을 다시 적용한다. 별도 해제 명령은 없다.
 
   ```bash
-  .venv/bin/python -m scripts.model_api --context outputs/deployment.json
+  uv run python -m scripts.model_api --context outputs/deployment.json
   ```
 
 * revision 변경: 05에서 새 export id로 `deploy.sh`를 실행한다. 공개 중인 별칭이 있으면 `deploy.sh`는 `--allow-published-change` 없이 거부한다.

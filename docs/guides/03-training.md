@@ -110,7 +110,7 @@ description: viggo 데이터셋 게시, 학습 이미지 빌드, Kueue 학습 �
 ## 데이터 준비
 
 ```bash
-.venv/bin/python -m samples.training.prepare_data --output build/viggo
+uv run python -m samples.training.prepare_data --output build/viggo
 ```
 
 * 출력: 마지막 줄에 revision(`viggo-b0556a12678a`), `build/viggo/`에 정규화한 파일, `build/viggo.manifest.json`에 manifest
@@ -124,7 +124,7 @@ description: viggo 데이터셋 게시, 학습 이미지 빌드, Kueue 학습 �
 
 ```bash
 az login
-.venv/bin/python -m samples.training.prepare_data --output build/viggo-publish --upload outputs/deployment.json
+uv run python -m samples.training.prepare_data --output build/viggo-publish --upload outputs/deployment.json
 ```
 
 * 인증: `DefaultAzureCredential`(Azure CLI 로그인 사용). Shared Key는 비활성이다.
@@ -138,7 +138,7 @@ az login
 > 이미지 build·push는 승인 후 수행한다. PyTorch CUDA wheel을 포함해 이미지가 크므로 `linux/amd64` 호스트에서 빌드한다.
 
 ```bash
-ACR_LOGIN_SERVER=$(.venv/bin/python -m samples.training.submit_values registry outputs/deployment.json)
+ACR_LOGIN_SERVER=$(uv run python -m samples.training.submit_values registry outputs/deployment.json)
 ACR_NAME=${ACR_LOGIN_SERVER%%.*}
 TAG=$(date -u +%Y%m%d%H%M%S)
 
@@ -171,11 +171,10 @@ echo "$TRAINING_IMAGE"
 > 실제 제출은 GPU `trainMaxCount`개(기본 4, 검증 프로필 2)를 사용한다. GPU quota와 비용 승인을 확인한 뒤 수행한다. `--dry-run`은 Azure와 클러스터에 접근하지 않는다.
 
 ```bash
-export PYTHON=.venv/bin/python
-samples/training/submit.sh outputs/deployment.json \
+uv run samples/training/submit.sh outputs/deployment.json \
   --image "$TRAINING_IMAGE" --dataset-revision viggo-b0556a12678a --dry-run
 
-samples/training/submit.sh outputs/deployment.json \
+uv run samples/training/submit.sh outputs/deployment.json \
   --image "$TRAINING_IMAGE" --dataset-revision viggo-b0556a12678a
 ```
 
@@ -226,7 +225,7 @@ samples/training/submit.sh outputs/deployment.json \
 ```bash
 RUN_ID=<run id>
 AKS_NAME=<AKS 이름>
-.venv/bin/python -m scripts.status "$RUN_ID" -n model-training
+uv run python -m scripts.status "$RUN_ID" -n model-training
 
 kubectl --context "$AKS_NAME" -n model-training get rayjob "$RUN_ID" -w
 kubectl --context "$AKS_NAME" -n model-training get workload -w

@@ -93,7 +93,7 @@ description: 학습 adapter를 고정 base 모델에 병합하고 viggo test spl
 > 이미지 build·push는 승인 후 수행한다. vLLM과 CUDA wheel을 포함해 이미지가 크므로 `linux/amd64` 호스트에서 빌드한다.
 
 ```bash
-ACR_LOGIN_SERVER=$(.venv/bin/python -m samples.training.submit_values registry outputs/deployment.json)
+ACR_LOGIN_SERVER=$(uv run python -m samples.training.submit_values registry outputs/deployment.json)
 ACR_NAME=${ACR_LOGIN_SERVER%%.*}
 TAG=$(date -u +%Y%m%d%H%M%S)
 
@@ -120,11 +120,10 @@ echo "$INFERENCE_IMAGE"
 > 실제 제출은 GPU 1개를 사용한다. GPU quota와 비용 승인을 확인한 뒤 수행한다. `--dry-run`은 Azure와 클러스터에 접근하지 않는다.
 
 ```bash
-export PYTHON=.venv/bin/python
-samples/evaluation/submit.sh outputs/deployment.json \
+uv run samples/evaluation/submit.sh outputs/deployment.json \
   --image "$INFERENCE_IMAGE" --training-run-id "$RUN_ID" --dry-run
 
-samples/evaluation/submit.sh outputs/deployment.json \
+uv run samples/evaluation/submit.sh outputs/deployment.json \
   --image "$INFERENCE_IMAGE" --training-run-id "$RUN_ID"
 ```
 
@@ -171,7 +170,7 @@ samples/evaluation/submit.sh outputs/deployment.json \
 
 ```bash
 EXPORT_ID=<export id>
-.venv/bin/python -m scripts.status "$EXPORT_ID" -n model-training
+uv run python -m scripts.status "$EXPORT_ID" -n model-training
 kubectl --context "$AKS_NAME" -n model-training logs -f "job/$EXPORT_ID"
 ```
 

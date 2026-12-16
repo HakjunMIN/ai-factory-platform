@@ -113,9 +113,8 @@ az keyvault certificate import --vault-name "$KEY_VAULT" --name "$CERTIFICATE_NA
 ### Gateway 적용
 
 ```bash
-export PYTHON=.venv/bin/python
-scripts/gateway.sh outputs/deployment.json --certificate-name "$CERTIFICATE_NAME" --dry-run
-scripts/gateway.sh outputs/deployment.json --certificate-name "$CERTIFICATE_NAME"
+uv run scripts/gateway.sh outputs/deployment.json --certificate-name "$CERTIFICATE_NAME" --dry-run
+uv run scripts/gateway.sh outputs/deployment.json --certificate-name "$CERTIFICATE_NAME"
 ```
 
 * `--dry-run`은 Gateway와 HTTPRoute를 `---`로 구분해 출력하고 az·kubectl을 호출하지 않는다.
@@ -164,7 +163,7 @@ kubectl --context "$AKS_NAME" -n model-serving get httproute qwen-finetuned \
     -l gateway.networking.k8s.io/gateway-name=serving -o name)
   kubectl --context "$AKS_NAME" -n platform-gateway port-forward "$GATEWAY_SERVICE" 8443:443
   # 다른 터미널에서 저장소 루트를 기준으로 실행
-  HOST=$(.venv/bin/python -c 'import json; print(json.load(open("outputs/deployment.json"))["privateServingHostname"]["value"])')
+  HOST=$(uv run python -c 'import json; print(json.load(open("outputs/deployment.json"))["privateServingHostname"]["value"])')
   curl --resolve "$HOST:8443:127.0.0.1" --cacert serving-ca-chain.pem "https://$HOST:8443/v1/models"
   ```
 
@@ -178,13 +177,12 @@ kubectl --context "$AKS_NAME" -n model-serving get httproute qwen-finetuned \
 > `--dry-run`은 Azure와 클러스터에 접근하지 않는다.
 
 ```bash
-export PYTHON=.venv/bin/python
 EXPORT_ID=<04에서 선택한 export id>
 
-samples/serving/deploy.sh outputs/deployment.json \
+uv run samples/serving/deploy.sh outputs/deployment.json \
   --image "$INFERENCE_IMAGE" --export-id "$EXPORT_ID" --dry-run
 
-samples/serving/deploy.sh outputs/deployment.json \
+uv run samples/serving/deploy.sh outputs/deployment.json \
   --image "$INFERENCE_IMAGE" --export-id "$EXPORT_ID" --wait 3600
 ```
 
@@ -238,9 +236,9 @@ samples/serving/deploy.sh outputs/deployment.json \
 
 ```bash
 AKS_NAME=<AKS 이름>
-.venv/bin/python -m scripts.status --serving --context "$AKS_NAME"
-.venv/bin/python -m scripts.status --serving --context "$AKS_NAME" --output json
-.venv/bin/python -m scripts.status --serving --context "$AKS_NAME" --expect-revision "$EXPORT_ID"
+uv run python -m scripts.status --serving --context "$AKS_NAME"
+uv run python -m scripts.status --serving --context "$AKS_NAME" --output json
+uv run python -m scripts.status --serving --context "$AKS_NAME" --expect-revision "$EXPORT_ID"
 ```
 
 * 출력 형식

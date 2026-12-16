@@ -239,14 +239,14 @@ az deployment group show --resource-group "$RESOURCE_GROUP" --name "$DEPLOYMENT"
 * VNet에 연결된 관리 호스트에서 실행한다. API 서버는 사설 주소만 갖는다.
   * [검증 프로필](09-validation.md#검증-프로필)은 `operatorIpRanges`에 포함된 운영자 PC에서 실행한다. API 서버는 공용 주소를 갖고 이 범위만 허용한다.
 * 실행자는 AKS 관리자 그룹 구성원이고 `az login`을 완료한 상태다. `az k8s-extension show`에 필요한 [확장 조회 권한](#entra-그룹)과 [관리 호스트의 AKS DNS·443 연결](01-prerequisites.md#관리-호스트와-네트워크-연결)을 확인한다.
-* 필요 도구: Azure CLI(`k8s-extension` 1.9.3 이상), kubectl, kubelogin, 프로젝트 `.venv`. Helm은 필요 없다.
+* 필요 도구: Azure CLI(`k8s-extension` 1.9.3 이상), kubectl, kubelogin, uv(`uv sync`로 만든 프로젝트 `.venv`). Helm은 필요 없다.
 * KubeRay·Kueue는 Bicep 배포에서 확장으로 설치된다. 부트스트랩은 설치하지 않고 확장 상태만 확인한다. operator 이미지는 `mcr.microsoft.com`에서 받는다.
 
 ### 실행
 
 ```bash
 export MODEL_DEVELOPER_GROUP_OBJECT_ID=<모델 개발자 그룹 object ID>
-PYTHON=.venv/bin/python scripts/bootstrap.sh outputs/deployment.json
+uv run scripts/bootstrap.sh outputs/deployment.json
 ```
 
 ### 처리 순서
@@ -387,8 +387,8 @@ kubectl --context "$AKS_NAME" get pods -A -o wide | grep -i dcgm
 ## 작업 상태 확인
 
 ```bash
-.venv/bin/python -m scripts.status <RayJob 이름> -n model-training
-.venv/bin/python -m scripts.status <RayJob 이름> -n model-training --json
+uv run python -m scripts.status <RayJob 이름> -n model-training
+uv run python -m scripts.status <RayJob 이름> -n model-training --json
 ```
 
 * 출력 형식: `<namespace>/<RayJob>: <상태> (<상세>)`

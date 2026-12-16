@@ -16,13 +16,13 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
 |------|------|------|
 | Azure CLI | 2.86.0 이상 | AKS 관리형 Gateway API 문서의 최소 버전 |
 | Bicep CLI | 0.49.2 이상(`az bicep`) | AKS API `2026-08-01` 형식 정보 포함, 템플릿 컴파일 |
-| Python | 3.11 이상, 프로젝트 `.venv` | 단위 테스트, 렌더링, 보안 검사 |
+| Python, uv | Python 3.11(`.python-version`), uv로 만든 프로젝트 `.venv` | 단위 테스트, 렌더링, 보안 검사 |
 | kubectl | 클러스터 Kubernetes 버전과 마이너 버전 차이 1 이내 | 사설 AKS 운영 |
 | kubelogin | `convert-kubeconfig -l azurecli` 지원 | Entra 인증 kubeconfig 변환 |
 | Azure CLI `k8s-extension` | 1.9.3 이상(`az extension add --name k8s-extension`) | KubeRay·Kueue 관리형 확장 상태 확인 |
 | Docker | buildx 포함, `linux/amd64` 빌드 | 학습·서빙 이미지 빌드와 ACR push |
 
-* Python 의존성 설치: `python3.11 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`
+* Python 의존성 설치: `uv sync`(`pyproject.toml`의 의존성과 dev 그룹을 `.venv`에 설치한다. Python 명령은 `uv run`으로 실행한다)
 * kubectl, kubelogin 설치: `az aks install-cli`
 * CLI 버전 확인: `az version --query '"azure-cli"' -o tsv`, `az bicep version`
 
@@ -163,7 +163,7 @@ export AZURE_LOCATION=<리전> PRIVATE_SERVING_HOSTNAME=<호스트 이름> APIM_
 export AKS_ADMIN_GROUP_OBJECT_ID=<그룹 object ID> MODEL_DEVELOPER_GROUP_OBJECT_ID=<그룹 object ID>
 az bicep build --file infra/main.bicep --stdout > /dev/null
 az bicep build-params --file infra/parameters/example.bicepparam --stdout > /dev/null
-.venv/bin/python -m pytest tests --ignore=tests/live -q
+uv run python -m pytest tests --ignore=tests/live -q
 ```
 
 * 예상 결과: 두 build 명령 exit 0, 정적 테스트 통과. [live 검증](09-validation.md)은 실행하지 않는다.
@@ -178,9 +178,9 @@ az bicep build-params --file infra/parameters/example.bicepparam --stdout > /dev
 ```bash
 scan_dir="$(mktemp -d)"
 az bicep build --file infra/main.bicep --outfile "$scan_dir/main.json"
-.venv/bin/python -m scripts.flatten_arm "$scan_dir/main.json" --output-dir "$scan_dir/arm"
-.venv/bin/checkov -d "$scan_dir/arm" --framework arm --skip-download --skip-results-upload --compact
-.venv/bin/checkov -d infra --framework bicep --skip-download --skip-results-upload --compact
+uv run python -m scripts.flatten_arm "$scan_dir/main.json" --output-dir "$scan_dir/arm"
+uv run checkov -d "$scan_dir/arm" --framework arm --skip-download --skip-results-upload --compact
+uv run checkov -d infra --framework bicep --skip-download --skip-results-upload --compact
 rm -rf "$scan_dir"
 ```
 

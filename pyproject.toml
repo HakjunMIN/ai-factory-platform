@@ -1,3 +1,25 @@
+[project]
+name = "ai-factory-platform"
+version = "0.1.0"
+description = "Azure hybrid AI platform: APIM, Foundry and AKS KubeRay/Kueue training and serving"
+requires-python = ">=3.11"
+dependencies = [
+    "azure-identity==1.27.1",
+    "azure-storage-blob==12.31.1",
+    "openai==3.63.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==8.4.2",
+    "PyYAML==6.0.2",
+    "checkov==3.4.14",
+    "cel-python==0.5.0",
+]
+
+[tool.uv]
+package = false
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

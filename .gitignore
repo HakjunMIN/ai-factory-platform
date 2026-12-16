@@ -9,3 +9,5 @@ __pycache__/
 build/
 outputs/
 *.tfstate*
+# uv.lock records the index URLs of whoever resolved it (often a private mirror), so it stays local.
+uv.lock

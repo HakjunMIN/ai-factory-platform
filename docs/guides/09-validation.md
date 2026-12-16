@@ -192,7 +192,7 @@ scripts/preflight.sh --context outputs/deployment.json --params "$PARAMS" --cert
 ### 격리
 
 ```bash
-.venv/bin/python -m pytest tests/live/test_isolation.py --run-live --context outputs/deployment.json -rs
+uv run python -m pytest tests/live/test_isolation.py --run-live --context outputs/deployment.json -rs
 ```
 
 | 테스트 | 기대 결과 |
@@ -214,7 +214,7 @@ scripts/preflight.sh --context outputs/deployment.json --params "$PARAMS" --cert
 
 ```bash
 # VNet 외부 호스트에서 실행
-.venv/bin/python -m pytest tests/live/test_isolation.py --run-live --context outputs/deployment.json -k public_network -rs
+uv run python -m pytest tests/live/test_isolation.py --run-live --context outputs/deployment.json -k public_network -rs
 ```
 
 * 기대 오류 코드는 네트워크 규칙 거부를 뜻한다. 권한 부족(`AuthorizationPermissionMismatch`)이나 인증 누락(401)이면 실패로 보고한다.
@@ -248,7 +248,7 @@ kubectl --context "$AKS_NAME" -n model-training get events --field-selector invo
 * 학습부터 서빙까지 Entra 토큰 수명(약 60~90분)보다 오래 걸린다. 처음 받은 토큰이 만료되므로 az 계정에도 `Models.Aks.Invoke` role이 있어야 한다.
 
 ```bash
-.venv/bin/python -m pytest tests/live/test_training_to_serving.py --run-live --context outputs/deployment.json -rs
+uv run python -m pytest tests/live/test_training_to_serving.py --run-live --context outputs/deployment.json -rs
 ```
 
 * 처리 순서
@@ -269,7 +269,7 @@ kubectl --context "$AKS_NAME" -n model-training get events --field-selector invo
 * 에이전트 개발자가 자기 환경에서 TTFT, 종단 지연, 생성 속도를 측정한다. 환경 변수와 자격 증명은 [08](08-agent-client.md#환경-변수)과 같다.
 
 ```bash
-.venv/bin/python -m samples.client.measure --model qwen-finetuned --prompt "Describe the game Portal 2." \
+uv run python -m samples.client.measure --model qwen-finetuned --prompt "Describe the game Portal 2." \
   --requests 20 --concurrency 4
 ```
 

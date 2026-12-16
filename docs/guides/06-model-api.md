@@ -121,10 +121,10 @@ error: tenantId must be the Entra tenant GUID
 
 ```bash
 # 렌더링 결과만 확인한다. Azure를 호출하지 않는다.
-.venv/bin/python -m scripts.model_api --context outputs/deployment.json --dry-run
+uv run python -m scripts.model_api --context outputs/deployment.json --dry-run
 
 # 정책 전체를 교체한다.
-.venv/bin/python -m scripts.model_api --context outputs/deployment.json
+uv run python -m scripts.model_api --context outputs/deployment.json
 ```
 
 * 성공 시 `applied model API policy to <APIM 이름>: <게시 별칭 목록>`을 출력한다. 게시 모델이 없으면 `no published models`다.
@@ -242,13 +242,13 @@ rm -rf "$cfg"
 1. VNet에 연결된 관리 호스트에서 stream backend를 실행한다. APIM 서브넷과 테스트 호스트에서 이 호스트의 TCP 8080에 연결할 수 있도록 검증 시간 동안만 허용한다. 검증 프로필도 전체 실행에는 이 연결이 필요하다.
 
    ```bash
-   .venv/bin/python -m tests.fixtures.stream_backend --port 8080 --interval 0.5
+   uv run python -m tests.fixtures.stream_backend --port 8080 --interval 0.5
    ```
 
 2. 운영자 계정으로 `az login` 후 live 테스트를 실행한다.
 
    ```bash
-   .venv/bin/python -m pytest tests/live/test_gateway.py --run-live --context outputs/deployment.json -rs
+   uv run python -m pytest tests/live/test_gateway.py --run-live --context outputs/deployment.json -rs
    ```
 
 3. 종료 후 stream backend를 멈추고 임시 NSG 허용 규칙을 삭제한다.

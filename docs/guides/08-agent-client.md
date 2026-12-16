@@ -35,12 +35,12 @@ description: 에이전트 개발자가 OpenAI Python SDK와 Entra 토큰으로 �
 ### 패키지 설치
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r samples/client/requirements.txt
+uv venv .venv
+uv pip install -r samples/client/requirements.txt
 ```
 
 * 고정 버전: `openai==3.63.0`, `azure-identity==1.27.1`
-* 저장소 개발 환경(`requirements-dev.txt`)에는 이미 포함되어 있다.
+* 저장소 개발 환경(`uv sync`)에는 이미 포함되어 있다.
 
 ### 환경 변수
 
@@ -87,7 +87,7 @@ read -rs AI_PLATFORM_SUBSCRIPTION_KEY && export AI_PLATFORM_SUBSCRIPTION_KEY
 ### 모델 목록
 
 ```bash
-.venv/bin/python - <<'EOF'
+uv run python - <<'EOF'
 from samples.client.platform_client import create_client, read_settings
 for model in create_client(read_settings()).models.list():
     print(model.id, model.capabilities)
@@ -99,8 +99,8 @@ EOF
 ### 일반 응답
 
 ```bash
-.venv/bin/python -m samples.client.chat --model foundry-chat --prompt "KubeRay를 한 문장으로 설명해줘."
-.venv/bin/python -m samples.client.chat --model qwen-finetuned --prompt "KubeRay를 한 문장으로 설명해줘."
+uv run python -m samples.client.chat --model foundry-chat --prompt "KubeRay를 한 문장으로 설명해줘."
+uv run python -m samples.client.chat --model qwen-finetuned --prompt "KubeRay를 한 문장으로 설명해줘."
 ```
 
 * 두 명령은 같은 base URL, 같은 토큰, 같은 구독 키를 쓰고 `model` 값만 다르다.
@@ -108,7 +108,7 @@ EOF
 ### 스트리밍
 
 ```bash
-.venv/bin/python -m samples.client.stream --model qwen-finetuned --prompt "KubeRay와 Kueue의 역할을 비교해줘."
+uv run python -m samples.client.stream --model qwen-finetuned --prompt "KubeRay와 Kueue의 역할을 비교해줘."
 ```
 
 * chunk가 도착할 때마다 바로 출력한다. gateway는 응답을 버퍼링하지 않는다.
@@ -119,7 +119,7 @@ EOF
 ### 도구 호출
 
 ```bash
-.venv/bin/python -m samples.client.tool_call --model foundry-chat
+uv run python -m samples.client.tool_call --model foundry-chat
 ```
 
 * 실행 순서
