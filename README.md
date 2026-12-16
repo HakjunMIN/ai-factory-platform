@@ -1,12 +1,11 @@
----
-title: Azure Hybrid AI Platform
-description: APIM과 Foundry, AKS KubeRay 및 Kueue를 연결하는 AI 학습·서빙 플랫폼
----
+# Azure Hybrid AI Platform
+
+APIM과 Foundry, AKS KubeRay 및 Kueue를 연결하는 AI 학습·서빙 플랫폼
 
 ## 목적
 
-모델 개발자는 AKS에서 모델을 학습하고, 에이전트 개발자는 공통 APIM API로 Foundry와 AKS 모델을 호출한다.
-단일 AKS의 학습·서빙 GPU 풀을 분리한다. 온프렘 GPU와 별도 웹 포털 개발은 범위 밖이다.
+모델 개발자는 AKS에서 모델을 학습하고, 에이전트 개발자는 공통 APIM API로 Foundry와 AKS 모델을 호출함.
+단일 AKS의 학습·서빙 GPU 풀을 분리함. 온프렘 GPU와 별도 웹 포털 개발은 범위 밖임.
 
 * [승인된 설계](docs/design/2026-12-11-hybrid-ai-platform-design.md)
 * [구현 계획](docs/plans/2026-12-11-hybrid-ai-platform.md)
@@ -14,9 +13,9 @@ description: APIM과 Foundry, AKS KubeRay 및 Kueue를 연결하는 AI 학습·�
 
 ## 구현 상태
 
-코드, 템플릿, 가이드 구현을 마쳤다. 검증 프로필(`japaneast`, Spot A100, 운영자 IP 허용)로 Azure에 배포해 학습부터 APIM 호출까지 live 검증했다.
-KubeRay와 Kueue는 AKS 관리형 확장(`microsoft.kuberay`, `microsoft.kueue`, preview)으로 설치한다. Helm으로 설치하던 이전 구성은 `oss-oriented` 브랜치와 태그 `oss-oriented-v1`에 있다.
-기본 배포의 사설 전용 구성과 사설 API 서버 접속은 검증하지 않았다. 설계나 코드 구현 승인은 비용 발생 작업을 승인하지 않는다.
+코드, 템플릿, 가이드 구현을 마침. 검증 프로필(`japaneast`, Spot A100, 운영자 IP 허용)로 Azure에 배포해 학습부터 APIM 호출까지 live 검증함.
+KubeRay와 Kueue는 AKS 관리형 확장(`microsoft.kuberay`, `microsoft.kueue`, preview)으로 설치함. Helm으로 설치하던 이전 구성은 `oss-oriented` 브랜치와 태그 `oss-oriented-v1`에 있음.
+기본 배포의 사설 전용 구성과 사설 API 서버 접속은 검증하지 않음. 설계나 코드 구현 승인이 비용 발생 작업의 승인은 아님.
 
 | 영역 | 상태 | 문서 |
 |------|------|------|
@@ -34,9 +33,9 @@ KubeRay와 Kueue는 AKS 관리형 확장(`microsoft.kuberay`, `microsoft.kueue`,
 
 ## 빠른 시작
 
-각 단계의 권한, 비용, 전제조건은 연결된 가이드를 따른다. Azure 배포, 이미지 빌드, GPU 실행은 별도 승인 후 수행한다.
-1단계 전에 `RESOURCE_GROUP`에 대상 리소스 그룹 이름을 설정하고 `PARAMS=infra/parameters/example.bicepparam`(기본, GPU·Foundry 모델 미배포) 또는 `PARAMS=infra/parameters/validation-spot.bicepparam`([검증 프로필](docs/guides/09-validation.md#검증-프로필))을 선택한다.
-GPU·Foundry 모델을 사용하는 단계에는 해당 리소스가 필요하다. 배포 전후에 같은 매개변수 파일과 환경 변수 값을 사용한다.
+각 단계의 권한, 비용, 전제조건은 연결된 가이드를 따름. Azure 배포, 이미지 빌드, GPU 실행은 별도 승인 후 수행함.
+1단계 전에 `RESOURCE_GROUP`에 대상 리소스 그룹 이름을 설정하고 `PARAMS=infra/parameters/example.bicepparam`(기본, GPU·Foundry 모델 미배포) 또는 `PARAMS=infra/parameters/validation-spot.bicepparam`([검증 프로필](docs/guides/09-validation.md#검증-프로필))을 선택함.
+GPU·Foundry 모델을 사용하는 단계에는 해당 리소스가 필요함. 배포 전후에 같은 매개변수 파일과 환경 변수 값을 사용함.
 
 | 순서 | 담당 | 작업 | 주요 명령 | 가이드 |
 |------|------|------|------|------|
@@ -52,8 +51,8 @@ GPU·Foundry 모델을 사용하는 단계에는 해당 리소스가 필요하�
 | 10 | 운영 담당자 | 지표·로그 조회, 알림 조정, 정리 | `scripts/cleanup.sh outputs/deployment.json <대상> <이름> --dry-run` | [10](docs/guides/10-operations-and-cleanup.md) |
 
 * 수동 전제조건: Entra 그룹과 앱 등록, 서빙 TLS 인증서, VNet에 연결된 관리 호스트, GPU quota, 포털 콘텐츠 게시
-* 클러스터 명령은 사설 AKS API 서버에 접근할 수 있는 관리 호스트에서 실행한다.
-* 운영자 PC에서 배포하는 [검증 프로필](docs/guides/09-validation.md#검증-프로필)은 Spot GPU와 운영자 IP 허용을 사용한다. [게이트웨이 전체 검사](docs/guides/09-validation.md#게이트웨이)에는 VNet 내 테스트 backend가 별도로 필요하다.
+* 클러스터 명령은 사설 AKS API 서버에 접근할 수 있는 관리 호스트에서 실행함.
+* 운영자 PC에서 배포하는 [검증 프로필](docs/guides/09-validation.md#검증-프로필)은 Spot GPU와 운영자 IP 허용을 사용함. [게이트웨이 전체 검사](docs/guides/09-validation.md#게이트웨이)에는 VNet 내 테스트 backend가 별도로 필요함.
 
 ## 저장소 구성
 
@@ -73,19 +72,18 @@ GPU·Foundry 모델을 사용하는 단계에는 해당 리소스가 필요하�
 
 ## 로컬 개발
 
-Python 3.11 이상과 Azure CLI/Bicep를 사용한다. GPU workload 컨테이너는 별도 고정 runtime을 사용한다.
+Python 3.11(`.python-version`)과 [uv](https://docs.astral.sh/uv/), Azure CLI/Bicep를 사용함. GPU workload 컨테이너는 별도 고정 runtime을 사용함.
 
 ```bash
-python3.11 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r requirements-dev.txt
-python -m pytest tests --ignore=tests/live -q
-scripts/validate.sh
+uv sync
+uv run pytest tests --ignore=tests/live -q
+uv run scripts/validate.sh
 ```
 
-`tests/test_infra_contract.py`는 Azure CLI의 `az bicep build`로 템플릿을 컴파일한다.
-로컬 설정·YAML·Bicep 검사는 Azure 로그인이나 실제 리소스를 필요로 하지 않는다.
-`scripts/validate.sh`는 단위 검사, Bicep build, Checkov 검사를 실행하고 live 검사는 실행하지 않는다([09. 검증](docs/guides/09-validation.md#정적-검증)).
-`tests/live`는 `--run-live --context <outputs.json>` 없이 실행하면 모두 skip된다. skip은 통과가 아니다.
-API는 Entra 토큰과 APIM subscription key를 함께 요구한다.
-비밀 값, token, key 및 실제 배포 outputs는 저장소에 추가하지 않는다.
+`uv sync`는 `pyproject.toml`의 의존성과 dev 그룹을 `.venv`에 설치함. `uv.lock`은 해석한 인덱스 URL(사내 미러 등)이 기록되므로 커밋하지 않음.
+`tests/test_infra_contract.py`는 Azure CLI의 `az bicep build`로 템플릿을 컴파일함.
+로컬 설정·YAML·Bicep 검사는 Azure 로그인이나 실제 리소스가 필요 없음.
+`scripts/validate.sh`는 단위 검사, Bicep build, Checkov 검사를 실행하고 live 검사는 실행하지 않음([09. 검증](docs/guides/09-validation.md#정적-검증)).
+`tests/live`는 `--run-live --context <outputs.json>` 없이 실행하면 모두 skip됨. skip은 통과가 아님.
+API는 Entra 토큰과 APIM subscription key를 함께 요구함.
+비밀 값, token, key 및 실제 배포 outputs는 저장소에 추가하지 않음.

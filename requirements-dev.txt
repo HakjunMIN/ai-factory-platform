@@ -1,6 +1,0 @@
-pytest==8.4.2
-PyYAML==6.0.2
-checkov==3.4.14
-cel-python==0.5.0
--r samples/common/requirements.txt
--r samples/client/requirements.txt
