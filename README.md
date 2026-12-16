@@ -9,7 +9,8 @@ APIM과 Foundry, AKS KubeRay 및 Kueue를 연결하는 AI 학습·서빙 플랫�
 
 * [승인된 설계](docs/design/2026-12-11-hybrid-ai-platform-design.md)
 * [구현 계획](docs/plans/2026-12-11-hybrid-ai-platform.md)
-* [아키텍처](docs/architecture/hybrid-ai-platform.html)
+
+![아키텍처](docs/architecture/hybrid-ai-platform-dark.png)
 
 ## 구현 상태
 
@@ -53,6 +54,56 @@ GPU·Foundry 모델을 사용하는 단계에는 해당 리소스가 필요함. 
 * 수동 전제조건: Entra 그룹과 앱 등록, 서빙 TLS 인증서, VNet에 연결된 관리 호스트, GPU quota, 포털 콘텐츠 게시
 * 클러스터 명령은 사설 AKS API 서버에 접근할 수 있는 관리 호스트에서 실행함.
 * 운영자 PC에서 배포하는 [검증 프로필](docs/guides/09-validation.md#검증-프로필)은 Spot GPU와 운영자 IP 허용을 사용함. [게이트웨이 전체 검사](docs/guides/09-validation.md#게이트웨이)에는 VNet 내 테스트 backend가 별도로 필요함.
+
+## 네트워크 접근 참고 사항
+
+> [!NOTE]
+> 아래 명령은 배포된 리소스의 방화벽을 직접 바꿈. 작업 전후 상태를 확인하고, 작업이 끝나면 원래 설정으로 되돌림.
+
+```bash
+RESOURCE_GROUP=<리소스 그룹>
+ACR_NAME=<ACR 이름>
+AKS_NAME=<AKS 이름>
+NSP_NAME=$(az network perimeter list -g "$RESOURCE_GROUP" --query "[0].name" -o tsv)
+```
+
+### ACR 원격 빌드 시 방화벽 열고 닫기
+
+* 학습·추론 이미지는 `az acr build`(ACR Tasks)로 빌드함([03](docs/guides/03-training.md#학습-이미지-빌드), [04](docs/guides/04-evaluation-and-export.md#추론-이미지-빌드)).
+* ACR Tasks 에이전트는 빌드마다 송신 IP가 바뀌어 IP 규칙으로 허용할 수 없음. 기본 동작이 `Deny`이면 에이전트의 레지스트리 로그인이 `403 Forbidden`으로 실패함.
+  * 신뢰 서비스 허용(`--allow-trusted-services`)은 ACR Tasks에 적용되지 않음([신뢰 서비스 목록](https://learn.microsoft.com/azure/container-registry/allow-access-trusted-services#trusted-services)).
+  * VNet 전용 에이전트 풀은 preview이고 Japan East를 지원하지 않음([전용 에이전트 풀](https://learn.microsoft.com/azure/container-registry/tasks-agent-pools)).
+* 빌드하는 동안만 기본 동작을 `Allow`로 열고, 끝나면 `Deny`로 닫음.
+
+  ```bash
+  az acr update --name "$ACR_NAME" --default-action Allow   # 열기
+  # az acr build ...
+  az acr update --name "$ACR_NAME" --default-action Deny    # 닫기
+  az acr show --name "$ACR_NAME" --query networkRuleSet.defaultAction -o tsv
+  ```
+
+* 열려 있는 동안에도 관리자 계정과 익명 pull은 비활성이므로 Entra 인증이 필요함.
+* `Allow`로 남겨 두면 live 격리 검사([test_isolation.py](tests/live/test_isolation.py))의 `acr.defaultAction`이 실패함.
+* 공용 접근이 `Disabled`인 기본 배포(사설 전용)에서는 이 경로를 검증하지 않음.
+
+### 운영자 IP 변경(검증 프로필)
+
+운영자 PC의 공용 송신 IP가 바뀌면 AKS API, ACR, Storage, Key Vault 접근이 모두 막힘. 프록시·VPN을 쓰면 송신 IP가 바뀔 수 있으므로 실제 주소를 확인하고 필요하면 CIDR 대역으로 허용함.
+
+| 대상 | 차단 증상 | 허용 방식 | 명령 |
+|------|------|------|------|
+| AKS API 서버 | `kubectl` 443 timeout | API 서버 허용 IP 범위 | `az aks update -g "$RESOURCE_GROUP" -n "$AKS_NAME" --api-server-authorized-ip-ranges "<CIDR1>,<CIDR2>"` |
+| ACR | `az acr login`·`az acr repository` 거부 | 레지스트리 IP 규칙 | `az acr network-rule add --name "$ACR_NAME" --ip-address <CIDR>` |
+| Storage, Key Vault | 데이터 평면 `403` | 네트워크 보안 경계(NSP) `operator` 프로필 inbound 규칙 | `az network perimeter profile access-rule update -g "$RESOURCE_GROUP" --perimeter-name "$NSP_NAME" --profile-name operator -n operator-inbound --address-prefixes "[<CIDR1>,<CIDR2>]"` |
+
+* Storage와 Key Vault는 `SecuredByPerimeter`이므로 리소스 자체 IP 규칙이 아니라 NSP 규칙으로 허용함. 리소스 ACL은 `Deny`, `bypass: None`을 유지함.
+* AKS `--api-server-authorized-ip-ranges`와 NSP `--address-prefixes`는 목록 전체를 바꿈. 기존 허용 범위를 함께 지정함.
+* 확인 명령
+  * AKS: `az aks show -g "$RESOURCE_GROUP" -n "$AKS_NAME" --query apiServerAccessProfile.authorizedIpRanges`
+  * ACR: `az acr network-rule list --name "$ACR_NAME"`
+  * NSP: `az network perimeter profile access-rule show -g "$RESOURCE_GROUP" --perimeter-name "$NSP_NAME" --profile-name operator -n operator-inbound --query addressPrefixes`
+* 수동 변경은 다음 재배포 때 `OPERATOR_IP_RANGES`(`operatorIpRanges`) 값으로 덮어씀. 계속 쓰려면 재배포 시 같은 범위를 쉼표로 구분해 지정함.
+* 배포 outputs의 `operatorIpRanges`와 실제 규칙이 다르면 사전 점검 `access.storage`, `access.keyvault`와 live 격리 검사가 실패함([09. 검증](docs/guides/09-validation.md)).
 
 ## 저장소 구성
 

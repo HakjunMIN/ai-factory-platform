@@ -127,7 +127,7 @@ scripts/preflight.sh --resource-group "$RESOURCE_GROUP" --params "$PARAMS" --cer
 
 | 점검 항목 | 내용 | 미확인 처리 |
 |------|------|------|
-| `tools.*` | az 2.86.0, Bicep 0.49.2, Azure CLI `k8s-extension` 1.9.3 이상, kubectl, kubelogin, docker 설치. Helm은 점검하지 않음 | 버전을 읽지 못하면 UNVERIFIED. `k8s-extension` 미설치는 FAIL |
+| `tools.*` | az 2.86.0, Bicep 0.49.2, Azure CLI `k8s-extension` 1.9.3 이상, kubectl, kubelogin 설치. Helm과 Docker는 점검하지 않음(이미지는 `az acr build`로 원격 빌드) | 버전을 읽지 못하면 UNVERIFIED. `k8s-extension` 미설치는 FAIL |
 | `params`, `account` | 매개변수 build 결과, 로그인 계정 | build 실패는 FAIL이며 이후 점검 미실행. 로그인 실패는 `account` FAIL과 `azure` UNVERIFIED |
 | `providers` | 스크립트에 정의된 공급자 등록. `Microsoft.Monitor`, `Microsoft.AlertsManagement`, `Microsoft.EventGrid`는 [01에서 별도 확인](01-prerequisites.md#권한과-entra-준비) | 목록 조회 실패 시 UNVERIFIED |
 | `role.deployer` | Owner 또는 Contributor와 RBAC 관리 역할 | 조회 실패 시 UNVERIFIED. 사용자 지정 역할과 PIM 활성 전 역할은 평가하지 않음 |

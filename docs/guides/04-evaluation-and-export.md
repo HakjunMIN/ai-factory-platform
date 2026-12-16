@@ -59,7 +59,7 @@ description: 학습 adapter를 고정 base 모델에 병합하고 viggo test spl
 
 | 작업 | 주체 | 필요 권한 |
 |------|------|------|
-| 추론 이미지 push | 이미지 빌드 담당자 | ACR의 AcrPush |
+| 추론 이미지 빌드(`az acr build`) | 이미지 빌드 담당자 | ACR의 Container Registry Tasks Contributor(빌드 실행), AcrPull(digest 조회) |
 | RayJob 제출·조회·삭제 | 모델 개발자 그룹 | [02. 모델 개발자 권한](02-platform-bootstrap.md#모델-개발자-권한) |
 | 병합·평가 중 Blob 읽기·쓰기 | GPU worker의 `train-workload` service account(training 관리 ID) | `datasets`, `artifacts`, `models` 컨테이너의 Storage Blob Data Contributor(Bicep 할당) |
 | 평가 결과 확인(선택) | 결과 확인자 | `artifacts` 컨테이너의 Storage Blob Data Reader |
@@ -90,24 +90,25 @@ description: 학습 adapter를 고정 base 모델에 병합하고 viggo test spl
 ## 추론 이미지 빌드
 
 > [!IMPORTANT]
-> 이미지 build·push는 승인 후 수행한다. vLLM과 CUDA wheel을 포함해 이미지가 크므로 `linux/amd64` 호스트에서 빌드한다.
+> 이미지 build·push는 승인 후 수행한다. vLLM과 CUDA wheel을 포함해 이미지가 크므로 ACR Tasks 원격 빌드(`az acr build`)로 빌드한다.
 
 ```bash
 ACR_LOGIN_SERVER=$(uv run python -m samples.training.submit_values registry outputs/deployment.json)
 ACR_NAME=${ACR_LOGIN_SERVER%%.*}
 TAG=$(date -u +%Y%m%d%H%M%S)
 
-az acr login --name "$ACR_NAME"
-docker buildx build --platform linux/amd64 -f samples/serving/Dockerfile \
-  -t "$ACR_LOGIN_SERVER/ai-platform/inference:$TAG" --push .
+az acr build --registry "$ACR_NAME" --platform linux/amd64 \
+  -f samples/serving/Dockerfile \
+  --build-arg "PIP_INDEX_URL=${PIP_INDEX_URL:-https://pypi.org/simple}" \
+  -t "ai-platform/inference:$TAG" .
 
 DIGEST=$(az acr repository show --name "$ACR_NAME" --image "ai-platform/inference:$TAG" --query digest -o tsv)
 INFERENCE_IMAGE="$ACR_LOGIN_SERVER/ai-platform/inference@$DIGEST"
 echo "$INFERENCE_IMAGE"
 ```
 
-* 빌드 컨텍스트, 사내 PyPI 미러, 태그와 잠금 규칙은 [03. 학습 이미지 빌드](03-training.md#학습-이미지-빌드)와 같다.
-* 빌드 호스트는 인덱스(`pypi.org`)와 wheel 다운로드 주소(`files.pythonhosted.org`)에 모두 접근해야 한다. 한쪽이 막힌 네트워크에서는 wheel까지 제공하는 사내 미러를 `PIP_INDEX_URL`로 지정한다.
+* 빌드 방식, 레지스트리 네트워크 조건, 빌드 컨텍스트, 사내 PyPI 미러, 태그와 잠금 규칙은 [03. 학습 이미지 빌드](03-training.md#학습-이미지-빌드)와 같다.
+* ACR Tasks 에이전트가 인덱스(`pypi.org`)와 wheel 다운로드 주소(`files.pythonhosted.org`)에서 직접 내려받는다. 사내 미러를 지정하면 미러가 wheel까지 제공하고 Azure 에이전트에서 접근할 수 있어야 한다.
   torch, vLLM 등 내려받는 wheel이 수 GB이므로 빌드 시간의 대부분이 다운로드다.
 * 이미지에는 `samples/common/`, `samples/evaluation/`, `samples/serving/`만 포함한다. 학습 코드는 포함하지 않는다.
 * 실행 사용자는 65532다. `HOME=/tmp/ai-platform`으로 지정해 vLLM·Triton 캐시가 컨테이너 파일 시스템이 아닌 Pod의 emptyDir에 생성되도록 한다.

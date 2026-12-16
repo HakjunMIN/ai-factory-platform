@@ -80,13 +80,13 @@ description: viggo 데이터셋 게시, 학습 이미지 빌드, Kueue 학습 �
 | 작업 | 주체 | 필요 권한 |
 |------|------|------|
 | 데이터셋 게시 | 데이터 업로드 주체 | `datasets` 컨테이너의 Storage Blob Data Contributor |
-| 학습 이미지 push | 이미지 빌드 담당자 | ACR의 AcrPush |
+| 학습 이미지 빌드(`az acr build`) | 이미지 빌드 담당자 | ACR의 Container Registry Tasks Contributor(빌드 실행), AcrPull(digest 조회) |
 | RayJob 제출·조회·삭제 | 모델 개발자 그룹 | [02. 모델 개발자 권한](02-platform-bootstrap.md#모델-개발자-권한) |
 | 학습 중 Blob 읽기·쓰기 | `train-workload` service account(training 관리 ID) | `datasets`, `artifacts`, `models` 컨테이너의 Storage Blob Data Contributor(Bicep 할당) |
 | 결과 확인(선택) | 결과 확인자 | `artifacts` 컨테이너의 Storage Blob Data Reader |
 
 * 모델 개발자 그룹에는 Storage 역할을 할당하지 않는다. 결과 확인 권한이 필요하면 운영자가 별도로 할당한다.
-* Storage와 ACR은 공용 네트워크 접근을 차단한다. 업로드, push, 결과 확인은 관리 호스트에서 수행한다.
+* Storage와 ACR은 공용 네트워크 접근을 차단한다. 업로드, 빌드 요청, 결과 확인은 관리 호스트에서 수행한다.
   [검증 프로필](09-validation.md#검증-프로필)은 `operatorIpRanges`에 포함된 운영자 PC에서 수행한다.
 
 ## 처리 흐름
@@ -135,25 +135,31 @@ uv run python -m samples.training.prepare_data --output build/viggo-publish --up
 ## 학습 이미지 빌드
 
 > [!IMPORTANT]
-> 이미지 build·push는 승인 후 수행한다. PyTorch CUDA wheel을 포함해 이미지가 크므로 `linux/amd64` 호스트에서 빌드한다.
+> 이미지 build·push는 승인 후 수행한다. PyTorch CUDA wheel을 포함해 이미지가 크므로 ACR Tasks 원격 빌드(`az acr build`)로 빌드한다.
 
 ```bash
 ACR_LOGIN_SERVER=$(uv run python -m samples.training.submit_values registry outputs/deployment.json)
 ACR_NAME=${ACR_LOGIN_SERVER%%.*}
 TAG=$(date -u +%Y%m%d%H%M%S)
 
-az acr login --name "$ACR_NAME"
-docker buildx build --platform linux/amd64 -f samples/training/Dockerfile \
-  -t "$ACR_LOGIN_SERVER/ai-platform/training:$TAG" --push .
+az acr build --registry "$ACR_NAME" --platform linux/amd64 \
+  -f samples/training/Dockerfile \
+  --build-arg "PIP_INDEX_URL=${PIP_INDEX_URL:-https://pypi.org/simple}" \
+  -t "ai-platform/training:$TAG" .
 
 DIGEST=$(az acr repository show --name "$ACR_NAME" --image "ai-platform/training:$TAG" --query digest -o tsv)
 TRAINING_IMAGE="$ACR_LOGIN_SERVER/ai-platform/training@$DIGEST"
 echo "$TRAINING_IMAGE"
 ```
 
-* 빌드 컨텍스트는 저장소 루트다. [.dockerignore](../../.dockerignore)가 허용 목록 방식으로 `samples/common/`, `samples/training/`만 포함한다. `.env*`, `*.pem`, `*.key`, 캐시는 제외한다.
-* `ACR Tasks`(`az acr build`)는 사용하지 않는다. 레지스트리가 공용 네트워크 접근을 차단해 기본 Task 에이전트가 접근할 수 없다.
-* 사내 PyPI 미러는 `--build-arg PIP_INDEX_URL=<미러 URL>`로 지정한다. build arg는 이미지 이력에 남으므로 자격 증명을 넣지 않는다.
+* 빌드는 Azure의 `linux/amd64` 에이전트에서 실행하고 결과를 같은 레지스트리에 push한다. 로컬 Docker와 QEMU 에뮬레이션이 필요 없고, PyPI 다운로드가 사내 네트워크의 TLS 검사를 거치지 않는다.
+  * 로컬 `docker build`의 `[3/6] RUN ... pip install` 단계가 `SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] ...'))`로 실패하는 문제가 이 TLS 검사 때문이다.
+  * 검증 프로필 기준 소요 시간은 약 12분이다.
+* ACR Tasks 에이전트가 레지스트리에 접근할 수 있어야 한다. 네트워크 설정은 [README의 네트워크 접근 참고 사항](../../README.md#네트워크-접근-참고-사항)을 따른다.
+* 빌드 컨텍스트는 저장소 루트다. [.dockerignore](../../.dockerignore)가 허용 목록 방식으로 `samples/common/`, `samples/training/`만 포함한다. `.env*`, `*.pem`, `*.key`, 캐시는 제외한다. `az acr build`도 `.dockerignore`를 적용해 업로드한다(약 33KiB).
+* `PIP_INDEX_URL`은 셸 환경변수 값을 쓰고, 없으면 `https://pypi.org/simple`을 쓴다. 사내 PyPI 미러는 `export PIP_INDEX_URL=<미러 URL>`로 지정하되 Azure 에이전트에서 접근할 수 있어야 한다.
+  build arg는 이미지 이력과 ACR Tasks 실행 로그에 남으므로 자격 증명을 넣지 않는다.
+* 실행 로그는 `az acr task logs --registry "$ACR_NAME" --run-id <Run ID>`로 다시 볼 수 있다.
 * 빌드는 lock 파일을 `--only-binary=:all:`로 설치하고 `pip check`로 의존성 충돌을 확인한다.
 * 실행 사용자는 65532이고 `PYTHONPATH=/opt/ai-platform`, `HF_HOME=/tmp/ai-platform/hf`, `RAY_TRAIN_V2_ENABLED=0`을 설정한다.
 * 태그는 빌드마다 새 값을 쓰고 기존 태그를 옮기지 않는다.
@@ -233,14 +239,27 @@ kubectl --context "$AKS_NAME" -n model-training logs -f "job/$RUN_ID"
 
 CLUSTER=$(kubectl --context "$AKS_NAME" -n model-training get rayjob "$RUN_ID" -o jsonpath='{.status.rayClusterName}')
 kubectl --context "$AKS_NAME" -n model-training logs -f -c ray-head -l "ray.io/node-type=head,ray.io/cluster=$CLUSTER"
-kubectl --context "$AKS_NAME" -n model-training port-forward "svc/$CLUSTER-head-svc" 8265:8265
 ```
 
 * 상태 값과 조치는 [02. 작업 상태 확인](02-platform-bootstrap.md#작업-상태-확인)을 따른다.
 * 정상 진행 순서: `queued` → `waiting-for-capacity`(GPU 노드 0 → `trainMaxCount` 확장) → `starting` → `running` → `succeeded`
 * submitter 로그(`job/<run-id>`)에는 `train.py`의 `[train]` 진행 로그와 LLaMA-Factory 학습 로그가 포함된다.
 * 클러스터에 Container insights가 없다. head와 worker 로그는 작업 종료와 함께 RayCluster가 삭제되면 사라지므로 실행 중에 확인하거나 저장한다.
-* Ray Dashboard는 port-forward 후 `http://localhost:8265`에서 확인한다.
+
+### Ray Dashboard
+
+```bash
+RUN_ID=<run id>
+AKS_NAME=<AKS 이름>
+CLUSTER=$(kubectl --context "$AKS_NAME" -n model-training get rayjob "$RUN_ID" -o jsonpath='{.status.rayClusterName}')
+kubectl --context "$AKS_NAME" -n model-training port-forward "svc/$CLUSTER-head-svc" 8265:8265
+```
+
+* port-forward를 실행한 터미널을 열어 둔 채 브라우저에서 `http://localhost:8265`에 접속한다. `Ctrl+C`로 종료한다.
+* head Pod가 `Running`이 된 뒤 실행한다. RayCluster가 생성되기 전에는 head service가 없어 port-forward가 실패한다.
+* 작업이 끝나면 RayCluster와 head service가 바로 삭제되므로(`ttlSecondsAfterFinished: 0`) port-forward도 끊긴다. 대시보드는 실행 중에만 볼 수 있다.
+* 로컬 8265 포트가 사용 중이면 `18265:8265`처럼 로컬 포트를 바꾸고 `http://localhost:18265`에 접속한다.
+* 모델 개발자 그룹은 `model-training` namespace에서 port-forward 권한이 있다([02. 모델 개발자 권한](02-platform-bootstrap.md#모델-개발자-권한)).
 
 ### 실패 유형
 

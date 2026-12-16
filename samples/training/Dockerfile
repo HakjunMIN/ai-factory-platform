@@ -1,5 +1,5 @@
 # Training image for samples/training/rayjob.yaml.tmpl. Build from the repository root:
-#   docker buildx build --platform linux/amd64 -f samples/training/Dockerfile -t <acr>/ai-platform/training:<tag> .
+#   az acr build --registry <acr> --platform linux/amd64 -f samples/training/Dockerfile -t ai-platform/training:<tag> .
 # The base digest must match config/versions.json trainingBaseImage (enforced by tests).
 ARG BASE_IMAGE=mcr.microsoft.com/aks/ai-runtime/ray@sha256:34af29dc0eeccb05269241c1753c48d4aa41eb5d5f67e9865c550e2a6c1889bc
 FROM ${BASE_IMAGE}

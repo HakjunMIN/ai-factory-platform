@@ -41,7 +41,7 @@ from scripts.lib.context import ConfigurationError, DeploymentContext, load_cont
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PARAMS = ROOT / "infra/parameters/example.bicepparam"
-TOOLS = ("az", "kubectl", "kubelogin", "docker")
+TOOLS = ("az", "kubectl", "kubelogin")
 # k8s-extension 1.9.3 is the minimum for the managed Kueue extension; bootstrap.sh reads the extensions with it.
 MINIMUM = {"az": (2, 86, 0), "bicep": (0, 49, 2), "k8s-extension": (1, 9, 3)}
 PROVIDERS = (

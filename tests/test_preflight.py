@@ -206,7 +206,7 @@ PRIVATE_ADDRESSES = {HOST: ["10.40.3.250"], "aifp-aks.privatelink.eastus2.azmk8s
                      "aifp-kv.vault.azure.net": ["10.40.4.7"]}
 
 
-def run(argv=("--resource-group", "rg-ai"), runner=None, tools=("az", "kubectl", "kubelogin", "docker"),
+def run(argv=("--resource-group", "rg-ai"), runner=None, tools=("az", "kubectl", "kubelogin"),
         addresses=None, unreachable=(), public_roots=None):
     out = io.StringIO()
     runner = runner or Fake()
@@ -644,8 +644,13 @@ def test_helm_is_not_required():
     assert "tools.helm" not in rows
 
 
+def test_docker_is_not_required():
+    _, rows, _, _ = run()
+    assert "tools.docker" not in rows
+
+
 def test_missing_azure_cli_fails_and_leaves_azure_checks_unverified():
-    code, rows, calls, _ = run(tools=("kubectl", "kubelogin", "docker"))
+    code, rows, calls, _ = run(tools=("kubectl", "kubelogin"))
     assert rows["tools.az"][0] == "FAIL"
     assert rows["azure"][0] == "UNVERIFIED"
     assert [call for call in calls if call[0] == "az"] == []

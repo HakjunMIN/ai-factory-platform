@@ -20,8 +20,8 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
 | kubectl | 클러스터 Kubernetes 버전과 마이너 버전 차이 1 이내 | 사설 AKS 운영 |
 | kubelogin | `convert-kubeconfig -l azurecli` 지원 | Entra 인증 kubeconfig 변환 |
 | Azure CLI `k8s-extension` | 1.9.3 이상(`az extension add --name k8s-extension`) | KubeRay·Kueue 관리형 확장 상태 확인 |
-| Docker | buildx 포함, `linux/amd64` 빌드 | 학습·서빙 이미지 빌드와 ACR push |
 
+* 학습·서빙 이미지는 ACR Tasks(`az acr build`)로 원격 빌드하므로 로컬 Docker는 필요 없다.
 * Python 의존성 설치: `uv sync`(`pyproject.toml`의 의존성과 dev 그룹을 `.venv`에 설치한다. Python 명령은 `uv run`으로 실행한다)
 * kubectl, kubelogin 설치: `az aks install-cli`
 * CLI 버전 확인: `az version --query '"azure-cli"' -o tsv`, `az bicep version`
@@ -29,7 +29,7 @@ description: 관리 호스트, 권한, 용량, DNS·TLS 전제조건과 Bicep �
 ## 관리 호스트와 네트워크 연결
 
 * AKS API 서버, Storage, ACR, Key Vault, Foundry는 공용 네트워크 접근을 차단한다.
-* 데이터셋 업로드, 인증서 등록, 이미지 push, kubectl 작업은 VNet에 연결된 관리 호스트 또는 CI 실행 환경에서 수행한다.
+* 데이터셋 업로드, 인증서 등록, 이미지 빌드 요청, kubectl 작업은 VNet에 연결된 관리 호스트 또는 CI 실행 환경에서 수행한다.
 * Bicep은 VM, Bastion, VPN Gateway를 만들지 않는다. 조직의 기존 연결 방식(허브 VNet 피어링, ExpressRoute, VPN)을 사용한다.
 * 관리 호스트가 다른 VNet에 있으면 다음 Private DNS 영역을 해당 VNet에도 연결하거나 DNS Private Resolver로 전달한다.
   * `privatelink.blob.core.windows.net`
@@ -60,7 +60,7 @@ az aks show -g "$RESOURCE_GROUP" -n "$AKS_NAME" --query '{host:privateFqdn,nodeR
 | 배포 주체 | 대상 리소스 그룹의 Contributor와 Role Based Access Control Administrator, 또는 Owner | 템플릿이 관리 ID 역할 할당을 생성 |
 | 인증서 등록자 | Key Vault의 Key Vault Certificates Officer | 사설 Key Vault에 serving TLS 인증서 등록 |
 | 데이터 업로드 주체 | `datasets` 컨테이너의 Storage Blob Data Contributor | Shared Key 비활성, Entra 인증만 허용 |
-| 이미지 push 주체 | ACR의 AcrPush | 학습·서빙 이미지 push. AKS kubelet은 AcrPull만 보유 |
+| 이미지 빌드 주체 | ACR의 Container Registry Tasks Contributor, AcrPull | `az acr build`로 학습·서빙 이미지를 원격 빌드하고 digest 조회. push는 ACR Tasks가 수행. AKS kubelet은 AcrPull만 보유 |
 | 학습 결과 확인자(선택) | `artifacts` 컨테이너의 Storage Blob Data Reader | 학습 manifest와 adapter 확인. 모델 개발자 그룹에는 기본 할당하지 않음 |
 | AKS 관리자 | Entra 보안 그룹 object ID | AKS cluster-admin 그룹. 부트스트랩 실행자는 이 그룹 구성원이어야 하며 AKS 범위에서 두 확장을 읽을 Azure 권한도 필요(`Microsoft.KubernetesConfiguration/extensions/read`, 예: Reader) |
 | 모델 개발자 | Entra 보안 그룹 object ID | AKS Cluster User Role과 namespace Role로 RayJob·RayService 작업만 허용 |
